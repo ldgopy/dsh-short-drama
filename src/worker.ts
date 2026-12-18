@@ -8,6 +8,7 @@ import { closeSpeech, review } from "./review.ts";
 import { getJob, kick, mark, type Task } from "./jobs.ts";
 import { download, poll, submit } from "./h3.ts";
 import { render } from "./render.ts";
+import { closeVisionModels } from "./visionModels.ts";
 import type { Span } from "./spec.ts";
 
 // ACT: 独占独立 SQLite 文件的写锁，进程退出时自动释放。每台电脑只跑一条本地合成流水线。
@@ -18,6 +19,7 @@ try {
   if (String(error).includes("locked")) process.exit(0);
   throw error;
 }
+console.error("worker started", process.pid);
 db.exec(
   "update shots set state='unknown',error='提交时被中断，请补录远端任务号' where state='submitting';" +
     "update jobs set state='waiting' where state='processing'",
@@ -173,5 +175,7 @@ await Promise.all([
   }),
 ]);
 closeSpeech();
+await closeVisionModels();
 lock.close();
 kick();
+db.close();

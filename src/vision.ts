@@ -2,17 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import sharp, { type Sharp } from "sharp";
-import { createRequire } from "node:module";
 
 import { asset, ffmpeg, cachedProbe } from "./media.ts";
-import { root } from "./storage.ts";
+import { modelDir } from "./resources.ts";
+import { visionModel, visionRuntime } from "./visionModels.ts";
 import { corrupted } from "./content.ts";
 import type { Shot } from "./spec.ts";
 
-const { InferenceSession, Tensor }: typeof import("onnxruntime-common") = createRequire(import.meta.url)(
-  "onnxruntime-node",
-);
-const models = new Map<string, import("onnxruntime-common").InferenceSession>();
+const { Tensor } = visionRuntime();
 const dictionaries = new Map<string, string[]>();
 const mean = [0.485, 0.456, 0.406];
 const scale = [0.229, 0.224, 0.225];
@@ -32,16 +29,7 @@ async function resize(
   return { pixels, width, height };
 }
 async function infer(name: string, { pixels, width, height }: Frame) {
-  if (!models.has(name))
-    models.set(
-      name,
-      await InferenceSession.create(join(root, "models", name + ".onnx"), {
-        intraOpNumThreads: 2,
-        interOpNumThreads: 1,
-        logSeverityLevel: 3,
-      }),
-    );
-  const model = models.get(name)!;
+  const model = await visionModel(name);
   const n = width * height;
   const tensor = new Float32Array(n * 3);
   const bgr = name === "faceDetect" || name.startsWith("tiny") || name.startsWith("small");
@@ -151,7 +139,7 @@ async function readLine(crop: Sharp, w: number, h: number, variant: string) {
   const { first } = await infer(name, frame);
   const [, steps, size] = first.dims;
   if (!dictionaries.has(name)) {
-    const spec = parse(readFileSync(join(root, "models", name + ".yml"), "utf8"));
+    const spec = parse(readFileSync(join(modelDir, name + ".yml"), "utf8"));
     const table = ["", ...spec.PostProcess.character_dict, " "];
     if (table.length !== size) throw Error("OCR 字典与模型不匹配 " + name);
     dictionaries.set(name, table);

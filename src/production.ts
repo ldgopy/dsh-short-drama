@@ -3,6 +3,7 @@ import { db } from "./storage.ts";
 import { lockPlan, readPlan, writePlan, type Progress, type Series } from "./plans.ts";
 import { host, parameters } from "./h3.ts";
 import { requireModels } from "./resources.ts";
+import { closeVisionModels } from "./visionModels.ts";
 import { enqueue, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
 import { episode, type Episode } from "./spec.ts";
 import type { Request, Story } from "./contract.ts";
@@ -146,5 +147,6 @@ export async function start(input: Request) {
     };
   } finally {
     guard.close();
+    await closeVisionModels();
   }
 }

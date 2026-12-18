@@ -1,6 +1,6 @@
 // Mirror Desktop's profile template, ASAR installation anchor and package manager.
 import assert from "node:assert/strict";
-import { readFileSync, mkdirSync } from "node:fs";
+import { readFileSync, mkdirSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -85,8 +85,18 @@ async function verify() {
   assert.equal(episode.videoRequests.queued, 1);
   const replay = await call("dramaProduce", args);
   assert.equal((await ctx.jobs.wait(replay.jobId, 30000, agent.id)).status, "completed");
-  // Allow the detached worker to release its SQLite handles after the idle grace period.
-  await sleep(9000);
+  // Check actual worker exit after the idle grace period, including release of Windows handles.
+  const data = join(process.env.DRAMA_HOME, "data");
+  const log = readFileSync(join(data, readdirSync(data)[0], "worker.log"), "utf8");
+  const workers = [...log.matchAll(/worker started (\d+)/g)].map((match) => Number(match[1]));
+  assert(workers.length, "No worker started");
+  const running = (pid) => {
+    try { return process.kill(pid, 0); }
+    catch (error) { if (error.code !== "ESRCH") throw error; return false; }
+  };
+  const deadline = Date.now() + 30000;
+  while (workers.some(running) && Date.now() < deadline) await sleep(250);
+  assert.deepEqual(workers.filter(running), [], "Idle worker did not exit");
 }
 
 try {
