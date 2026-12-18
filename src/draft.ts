@@ -30,21 +30,27 @@ function ranges(speech: DialogueReport["speech"], duration: number, skip: boolea
 function timedCaptions(s: DialogueReport["speech"][number], start: number, duration: number) {
   const chars = [...s.caption!];
   const times = s.words?.length === chars.length ? s.words : undefined;
-  const count = Math.ceil(chars.length / 13);
-  const size = Math.ceil(chars.length / count);
   const first = times?.[0]?.start ?? s.start;
   const tail = times?.at(-1);
   const last = tail?.end != null && tail.end > tail.start ? tail.end : s.end;
   const begin = Math.max(start, last > first ? first : s.start);
   const end = Math.min(start + duration, last > first ? last : s.end);
   if (end <= begin) return [];
-  const boundaries = [begin];
-  for (let i = 1; i < count; i++) boundaries.push(times?.[i * size]?.start ?? begin);
-  boundaries.push(end);
+  const offsets = [0];
+  let cursor = 0;
+  while (chars.length - cursor > 13) {
+    const left = chars.length - cursor;
+    const target = cursor + Math.ceil(left / Math.ceil(left / 13));
+    const choices = s.breaks.filter((i) => i >= cursor + 4 && i <= cursor + 13 && chars.length - i >= 3);
+    cursor = choices.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0] ?? target;
+    offsets.push(cursor);
+  }
+  offsets.push(chars.length);
+  const boundaries = offsets.map((n, i) => !i ? begin : n === chars.length ? end : times?.[n]?.start ?? begin);
   const valid = boundaries.every((t, i) => !i || t - boundaries[i - 1] >= 0.04);
-  const at = (i: number) => +((valid ? boundaries[i] : begin + (end - begin) * i / count) - start).toFixed(4);
-  return Array.from({ length: count }, (_, i) => ({
-    start: at(i), end: at(i + 1), text: chars.slice(i * size, (i + 1) * size).join(""),
+  const at = (i: number) => +((valid ? boundaries[i] : begin + (end - begin) * offsets[i] / chars.length) - start).toFixed(4);
+  return offsets.slice(1).map((n, i) => ({
+    start: at(i), end: at(i + 1), text: chars.slice(offsets[i], n).join(""),
   }));
 }
 
@@ -94,7 +100,15 @@ export async function draftEpisode(input: z.infer<typeof draft>) {
         const subtitles = speech.flatMap((s) => {
           if (!s.caption || s.caption.length > 500 || s.start < start || s.start >= end) return [];
           if (embedded.has(s)) return [];
-          return timedCaptions(s, start, duration);
+          const parts = timedCaptions(s, start, duration);
+          if (input.cropText && crop) return parts;
+          // OCR 只覆盖下半屏。避免在模型自带的文字上再次压字，保留原画供复核。
+          const occupied = frames.filter((f) => f.at >= s.start - 0.35 && f.at <= s.end + 0.35)
+            .flatMap((f) => f.text.map((line) => line.topRatio));
+          const free = (y: number) => occupied.every((top) => top > y / 1280 + 0.035 || top + 0.10 < y / 1280 - 0.035);
+          if (free(1010)) return parts;
+          const centerY = [1130, 850, 730].find(free);
+          return parts.map((part) => ({ ...part, centerY }));
         });
         timeline.push({ shot: id, start, end, crop: input.cropText ? crop : undefined, subtitles, mute });
       }

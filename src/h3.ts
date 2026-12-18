@@ -24,6 +24,8 @@ async function request(path: string, payload?: unknown) {
     ...(payload ? { method: "POST", body: JSON.stringify(payload) } : {}),
   });
   if (!response.ok) {
+    if (!payload && !path.endsWith("/content") && response.status === 404)
+      throw Object.assign(Error("视频服务 HTTP 404，未找到远端任务"), { status: 404 });
     if (token) throw Error("视频服务 HTTP " + response.status);
     throw Error("H3 HTTP " + response.status + " " + (await response.text()).slice(0, 350));
   }

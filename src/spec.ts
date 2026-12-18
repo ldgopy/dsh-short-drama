@@ -53,6 +53,7 @@ const subtitle = z
     end: length,
     text,
     style: z.enum(["speech", "echo"]).optional(),
+    centerY: z.int().min(64).max(1216).optional(),
   })
   .refine((s) => s.end > s.start, "字幕区间无效");
 const effect = z

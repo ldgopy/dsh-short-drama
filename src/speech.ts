@@ -5,7 +5,7 @@ import { asset, ffmpeg, cachedProbe, modelWorker, root, writeAtomic } from "./me
 import { modelDir, qwenPython, qwenEntry } from "./resources.ts";
 import type { Shot } from "./spec.ts";
 import { getJob } from "./jobs.ts";
-import { cachedSpeech, transcriptPath, normalize, type Segment, type WordTime } from "./dialogue.ts";
+import { cachedSpeech, leadIn, transcriptPath, normalize, type Segment, type WordTime } from "./dialogue.ts";
 
 const model = (name: string) => join(root, "models", name);
 const sampleRate = 16000;
@@ -93,7 +93,7 @@ async function transcribeHigh(samples: Float32Array, ranges: number[][]) {
 }
 
 async function recognize(file: string, shot: Shot) {
-  const saved = cachedSpeech(file, shot);
+  const saved = cachedSpeech(file, shot, true);
   if (saved) return saved;
   const cache = transcriptPath(file, shot);
   const info = await cachedProbe(file);
@@ -127,6 +127,11 @@ async function recognize(file: string, shot: Shot) {
     }
   }
   const result: Segment[] = [];
+  function append(a: number, b: number, text: string, words?: WordTime[]) {
+    const vector = refs.size ? embedding(samples.subarray(a, b)) : undefined;
+    const similarities = vector && Object.fromEntries([...refs].map(([id, ref]) => [id, similarity(vector, ref)]));
+    result.push({ start: a / sampleRate, end: b / sampleRate, text, words, similarities });
+  }
   for (const [i, [from, to, a, b]] of ranges.entries()) {
     const { text, words } = high?.[i] ?? await decode(samples.subarray(from, to));
     if (!normalize(text)) continue;
@@ -137,9 +142,19 @@ async function recognize(file: string, shot: Shot) {
     })));
     const reliable = aligned.map((w) => w.text).join("") === normalize(text) &&
       aligned.every((w, j) => Number.isFinite(w.start) && (!j || w.start >= aligned[j - 1].start));
-    const vector = refs.size ? embedding(samples.subarray(a, b)) : undefined;
-    const similarities = vector && Object.fromEntries([...refs].map(([id, ref]) => [id, similarity(vector, ref)]));
-    result.push({ start, end, text, words: reliable ? aligned : undefined, similarities });
+    const index = i === 0 && reliable ? leadIn(shot, aligned) : undefined;
+    if (index) {
+      // 字起点间隔也可能是拖音。核实中间有 120ms 低于 -40 dBFS 的停顿，再分开验声。
+      const boundary = Math.round((aligned[index].start - 0.14) * sampleRate);
+      const quiet = samples.subarray(boundary - 960, boundary + 960);
+      if (quiet.length === 1920 && quiet.reduce((sum, x) => sum + x * x, 0) / quiet.length < 0.0001) {
+        const prefix = aligned.slice(0, index), dialogue = aligned.slice(index);
+        append(a, boundary, prefix.map((w) => w.text).join(""), prefix);
+        append(boundary, b, dialogue.map((w) => w.text).join(""), dialogue);
+        continue;
+      }
+    }
+    append(a, b, text, reliable ? aligned : undefined);
   }
   writeAtomic(cache, JSON.stringify(result));
   return result;

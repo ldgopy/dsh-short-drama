@@ -67,6 +67,12 @@ async function advance(task: Task) {
       task.key,
     );
   } catch (error) {
+    if (task.state === "polling" && (error as { status?: number })?.status === 404 && task.attempts >= 3) {
+      db.prepare("update shots set state='failed',remoteState='not_found',checkedAt=?,error=? where key=?").run(
+        Date.now(), "远端任务查询返回 404。请核实服务和任务号，确认丢失后才可授权重新生成此镜。", task.key,
+      );
+      return;
+    }
     db.prepare("update shots set state=?,error=?,attempts=attempts+1,due=? where key=?").run(
       task.attempts >= 7 ? "failed" : task.state,
       String(error),

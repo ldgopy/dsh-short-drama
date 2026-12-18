@@ -42,6 +42,30 @@ export function corrupted(text: string) {
     text,
   );
 }
+
+// ASS 的定位文本不会自动收进安全区。先按标点分行，再按最长一行限制字号。
+function titleLines(text: string, width: number, maxSize: number) {
+  const chars = [...text.replace(/[{}\\\r\n]/g, "")];
+  const lines: string[] = [];
+  while (chars.length > width) {
+    const count = Math.ceil(chars.length / width);
+    const target = Math.ceil(chars.length / count);
+    const min = Math.max(chars.length - (count - 1) * width, target - 3);
+    let cut = target;
+    for (let i = min; i <= Math.min(target + 3, width); i++) {
+      if (/[，。？！：、·\s]/.test(chars[i - 1])) {
+        cut = i;
+        break;
+      }
+    }
+    if (cut < width && /[，。？！：、）》」]/.test(chars[cut])) cut++;
+    lines.push(chars.splice(0, cut).join("").trim());
+  }
+  lines.push(chars.join("").trim());
+  const longest = Math.max(1, ...lines.map((line) => [...line].length));
+  const size = Math.min(maxSize, Math.floor(630 / longest) - 3);
+  return { text: lines.join("\n"), size, height: lines.length * size };
+}
 export function captions(plan: Episode, at = 0) {
   const lines = [header];
   function add(start: number, end: number, style: string, content: string, effect = "", layer = 1) {
@@ -49,8 +73,14 @@ export function captions(plan: Episode, at = 0) {
     lines.push("Dialogue: " + layer + "," + time(start) + "," + time(end) + "," + style + ",,0,0,0,," + effect + safe);
   }
   const t = plan.title;
-  if (t?.text) add(at, at + t.duration, "title", t.text, "{\\pos(360,565)\\fad(220,200)}");
-  if (t?.chapter) add(at, at + t.duration, "chapter", t.chapter, "{\\pos(360,690)\\fad(220,200)}");
+  if (t) {
+    const main = t.text && titleLines(t.text, 14, 91);
+    const chapter = t.chapter && titleLines(t.chapter, 20, 36);
+    const top = 620 - Math.round(((main ? main.height : 0) + (chapter ? chapter.height : 0) + (main && chapter ? 40 : 0)) / 2);
+    const place = (y: number, size: number) => "{\\an8\\pos(360," + y + ")\\q2\\fs" + size + "\\fsp2\\fad(220,200)}";
+    if (main) add(at, at + t.duration, "title", main.text, place(top, main.size));
+    if (chapter) add(at, at + t.duration, "chapter", chapter.text, place(top + (main ? main.height + 40 : 0), chapter.size));
+  }
   if (t?.seal) {
     const end = at + t.duration;
     lines.push(
@@ -64,7 +94,10 @@ export function captions(plan: Episode, at = 0) {
   }
   if (t?.credit)
     add(at, at + t.duration, "chapter", t.credit, "{\\pos(360,1160)\\fs20\\fsp0\\alpha&H55&\\fad(350,250)}");
-  for (const s of plan.subtitles) add(s.start, s.end, s.style ?? "speech", s.text);
+  for (const s of plan.subtitles) {
+    const position = s.centerY ? "{\\an5\\pos(360," + s.centerY + ")}" : "";
+    add(s.start, s.end, s.style ?? "speech", s.text, position);
+  }
   const result = lines.join("\n") + "\n";
   if (corrupted(result)) throw Error("字幕含疑似乱码，需核对 UTF-8 原文");
   return result;

@@ -4,7 +4,7 @@ import { draftEpisode } from "./draft.ts";
 import { getJob } from "./jobs.ts";
 import { extract, hash } from "./media.ts";
 import type { Quality } from "./resources.ts";
-import { captionPolicy, normalize, readReviews, type Report } from "./dialogue.ts";
+import { captionPolicy, normalize, readReviews, sameReading, type Report } from "./dialogue.ts";
 import { episode, type Span } from "./spec.ts";
 import type { Scene, Script, Story } from "./contract.ts";
 import type { Library } from "./story.ts";
@@ -36,23 +36,6 @@ function possibleMisread(s: Report["speech"][number]) {
     normalize(s.caption).replace(/[她它]/g, "他") !== normalize(s.text).replace(/[她它]/g, "他"));
 }
 
-// ACT: 拼音相同也可能声调有误。只豁免已对齐的单字疑点，保留成片复听标记。
-async function needsSpeechRetake(lines: Report["speech"]) {
-  if (!lines.length) return false;
-  const { pinyin } = await import("pinyin-pro");
-  const sound = (s: string) => pinyin(s, { toneType: "none" });
-  return lines.some((line) => {
-    const heard = normalize(line.text).replace(/〇/g, "零");
-    const expected = normalize(line.caption!).replace(/〇/g, "零");
-    if (heard === expected) return false;
-    if (heard.length !== expected.length || heard.length < 4) return true;
-    const differences = [...expected].flatMap((c, i) => c === heard[i] ? [] : [c + heard[i]]);
-    if (differences.length !== 1 || !/^\p{Script=Han}{2}$/u.test(differences[0])) return true;
-    if (/[零一二三四五六七八九十百千万亿两不没未别无莫非否勿]/.test(differences[0])) return true;
-    return sound(heard) !== sound(expected);
-  });
-}
-
 export async function evaluate(jobId: number, scene: Scene, refs: Library, needsPortrait = true): Promise<Take> {
   const { report, file } = source(jobId);
   const info = await scanSource(file);
@@ -71,15 +54,21 @@ export async function evaluate(jobId: number, scene: Scene, refs: Library, needs
   const unclear = report.speech.filter((s) => !s.caption && !s.extra && !report.autoMute.some(([a]) => a === s.start));
   if (unclear.length) issue("有待听辨的语音", unclear.some((s) => normalize(s.text).length > 1) ? 18 : 0);
   const misread = report.speech.filter(possibleMisread);
-  if (misread.length) issue("疑似错字或同音字", 12, await needsSpeechRetake(misread));
+  if (misread.length) {
+    const spoken = (s: string) => normalize(s).replace(/〇/g, "零").replace(/[她它]/g, "他");
+    const risky = misread.filter((s) => !sameReading(spoken(s.text), spoken(s.caption!)));
+    if (risky.length) issue("疑似错读 " + risky.map((s) => s.caption).join("、"), 12 * risky.length);
+    else issue("同音字待复听", 2, false);
+  }
   if (scene.people.length === 1 && !refs.get(scene.people[0])?.picture && !portraits(report).length)
     issue("未提取到干净的单人正面参考", 15, needsPortrait || !report.frames.some((f) => f.faceCount === 1));
   for (const flag of report.flags) {
     if (/相似度低|外观可能变化|未检出人脸/.test(flag)) issue(flag, flag.includes("参考图未检出") ? 0 : 25);
   }
-  const { embedded, crop, conflict } = captionPolicy(report.frames, report.speech, info);
+  const { embedded, crop, conflict, conflictFrames } = captionPolicy(report.frames, report.speech, info);
   if (embedded.size) edits.push("保留匹配的原字幕，跳过重复压字");
-  if (conflict && !crop) issue("疑似字幕冲突，保留构图待复核", 14);
+  if (conflict && !crop)
+    issue("疑似字幕冲突，保留构图待复核", 14 + Math.round(6 * conflictFrames / report.frames.length));
   const drift = report.speech.filter((s) => s.voiceMismatch);
   for (const s of drift) {
     const reliable = s.end - s.start >= 1.6 || drift.filter((v) => v.speaker === s.speaker).length > 1;
@@ -133,7 +122,7 @@ type Segment = { shot: string; at: number; sourceFrame: number; frames: number }
 
 export function speechNotes(takes: Take[], segments: Segment[]) {
   return takes.flatMap((take, i) => {
-    if (!take.problems.some((p) => /听辨|混读|同音字|音色漂移/.test(p))) return [];
+    if (!take.problems.some((p) => /听辨|混读|同音字|错读|音色漂移/.test(p))) return [];
     const { report } = source(take.jobId);
     return report.speech.flatMap((s) => {
       if (s.extra || report.autoMute.some(([a]) => a === s.start)) return [];
@@ -228,6 +217,7 @@ export async function assemble(name: string, script: Script, story: Story, takes
   const timeline = input.submission.timeline.flatMap((clip, index) => {
     const take = takes[index];
     if (clip.crop) take.edits.push("裁掉原片内嵌文字");
+    if (clip.subtitles.some((s) => "centerY" in s && s.centerY)) take.edits.push("移动字幕避开原片文字");
     if (clip.mute?.length) take.edits.push("静音独立多读段 " + clip.mute.length + " 处");
     take.edits = [...new Set(take.edits)];
     return take.keep.map(([start, end]) => ({ ...clip, start, end, subtitleTime: "source" }));

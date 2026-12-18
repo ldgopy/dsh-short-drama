@@ -35,7 +35,7 @@ export function validate(script: Script) {
         if (!seen.has(who) && shot.people.length > 1) notes.push(prefix + " " + who + " 首次多人同框，建议先安排单人近景");
         if (shot.people.length === 1) seen.add(who);
       }
-      if (shot.lines.reduce((sum, line) => sum + line.text.length, 0) > shot.seconds * 4)
+      if (shot.lines.reduce((sum, line) => sum + line.text.replace(/[^\p{L}\p{N}]/gu, "").length, 0) > (shot.seconds - 0.5) * 4)
         notes.push(prefix + " 台词可能超时，请考虑拆镜");
       if (shot.lines.some((line) => !/[\p{L}\p{N}]/u.test(line.text))) throw Error(prefix + " 台词缺少可识别内容");
     }
@@ -74,6 +74,19 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
   if (anchor) hints.push("<Picture " + images.push(anchor) + ">是上镜末段，开头接续人物姿势、位置和光线");
   if (anchor && props.length < 8) props.push({ image: anchor });
   hints.push(shot.visual);
+  // 纯画外音单列朗读内容，避免把长篇画面描述、机位指令当作旁白。
+  let narration: string | undefined;
+  if (speakers.length === 1 && !shot.people.includes(speakers[0])) {
+    const voiceIndex = 1 + shot.people.length;
+    const visual = hints.filter((_, i) => i !== voiceIndex).map((s) => s.replace(/。+$/, "")).join("。");
+    const lines = shot.lines.map((line) => "“" + line.text + "”").join(" ");
+    narration = [
+      hints[voiceIndex] + "。只朗读以下引号内的原文一次",
+      lines,
+      "画面（不朗读）",
+      visual + "。画面无字幕、无水印" + (attempt ? "。连续拍摄，人物衣着和物品位置保持一致" : ""),
+    ].join("\n");
+  }
   if (attempt) hints.push("固定机位，保持同一人物衣着及物品位置，不切镜。只说引号中的台词");
   if (shot.lines.length) {
     hints.push("同期对白，依次说完，不念旁白提示");
@@ -82,9 +95,10 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
   hints.push("保留自然环境声，无配乐，无字幕，无水印");
   // 片名、质检档位、补拍预算和其他镜头的编辑不改变本镜随机种子。
   const seed = parseInt(hash([shot.visual, episode.number, index, attempt]).slice(0, 7), 16);
-  return shotSpec.parse({
+  const legacyPrompt = hints.join("。");
+  const request = shotSpec.parse({
     id: "shot" + (index + 1),
-    prompt: hints.join("。"),
+    prompt: narration ?? legacyPrompt,
     dialogue: shot.lines.map((l) => l.text),
     quality: script.quality,
     anchor,
@@ -96,4 +110,5 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
     generate: { seed, images, voices, steps: images.length || voices.length ? 18 : 32, duration: shot.seconds },
     people, props,
   });
+  return { request, legacyPrompt };
 }

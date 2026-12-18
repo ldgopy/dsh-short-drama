@@ -14,7 +14,7 @@ export function closeSpeech() {
 }
 
 async function reviewFrames(file: string, shot: Shot) {
-  const saved = cachedVision(file, shot);
+  const saved = cachedVision(file, shot, true);
   if (saved && !saved.frames.some((f) => f.text.some((line) => line.topRatio == null))) return saved;
   const { analyzeFrames } = await import("./vision.ts");
   const vision = await analyzeFrames(file, shot);
@@ -23,7 +23,7 @@ async function reviewFrames(file: string, shot: Shot) {
 }
 
 async function reviewSpeech(id: number, index: number, file: string, shot: Shot) {
-  const saved = cachedSpeech(file, shot);
+  const saved = cachedSpeech(file, shot, true);
   if (saved) return saved;
   speech ??= modelWorker(process.execPath, [join(import.meta.dirname, "speech.js")], 1800000);
   try {

@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { asset, data, db, hash, output, root } from "./media.ts";
-import { host, parameters, workerEnvironment } from "./h3.ts";
+import { host, parameters, poll, workerEnvironment } from "./h3.ts";
 import { clips, unique, type Episode, type SubmitOptions } from "./spec.ts";
 import { readReviews } from "./dialogue.ts";
 import { captions } from "./render.ts";
@@ -181,7 +181,8 @@ export async function enqueue(plan: Episode, options: SubmitOptions = {}) {
   const changedCut = plan.timeline?.some(
     (c, i) => c.start !== timing.timeline[i].start || (c.end != null && c.end !== timing.timeline[i].end),
   );
-  const signature = hash(changedCut ? [plan, keys, "edit2"] : [plan, keys]);
+  // 新规则重新评估旧素材。视频缓存键保持不变，已有成片不覆盖。
+  const signature = hash(plan.mode === "review" ? [plan, keys, "review2"] : changedCut ? [plan, keys, "edit2"] : [plan, keys]);
   const pending = entries.filter((e) => e.action === "generate");
   const newRequests = new Set(pending.map((e) => e.key)).size;
   if (options.reuseOnly && newRequests)
@@ -220,6 +221,30 @@ export async function enqueue(plan: Episode, options: SubmitOptions = {}) {
 }
 export function mark(id: number, state: string, error: string | null = null, detail: string | null = null) {
   db.prepare("update jobs set state=?,error=?,detail=? where id=?").run(state, error, detail, id);
+}
+// 仅显式授权的单镜调用此入口。远端已恢复时交给普通续作，超时和鉴权错误均不能重发。
+export async function replaceLost(id: number, remoteId: string) {
+  const { tasks, row, plan } = getJob(id);
+  const task = tasks[0];
+  if (row.state !== "failed" || tasks.length !== 1 || !plan.shots[0].generate ||
+      task.state !== "failed" || task.remoteState !== "not_found" || task.remote !== remoteId || existsSync(task.file))
+    throw Error("当前镜头不符合重发条件，请重新查询制作进度");
+  try {
+    await poll(remoteId);
+    return false;
+  } catch (error) {
+    if ((error as { status?: number })?.status !== 404) throw error;
+  }
+  transaction(() => {
+    const result = db.prepare(
+      "update shots set state='queued',remote=null,remoteState=null,checkedAt=null,progress=0,attempts=0,due=0,error=null " +
+      "where key=? and remote=? and state='failed' and remoteState='not_found'",
+    ).run(task.key, remoteId);
+    if (!result.changes) throw Error("镜头状态已改变，未重复提交");
+    mark(id, "waiting");
+  });
+  kick();
+  return true;
 }
 export function resume(id: number, attach?: { shot: string; remoteId: string }) {
   transaction(() => {

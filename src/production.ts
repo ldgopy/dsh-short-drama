@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { data, db, hash } from "./media.ts";
 import { host, parameters } from "./h3.ts";
 import { requireModels } from "./resources.ts";
-import { enqueue, getJob, kick, resume, status, waitForStatus } from "./jobs.ts";
+import { enqueue, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
 import { episode, type Episode } from "./spec.ts";
 import { plan, type Request, type Script, type Story } from "./contract.ts";
 import { makeShot, validate, type Reference } from "./story.ts";
@@ -12,7 +12,7 @@ import { assemble, capture, evaluate, outputPaths, previousFrame, speechNotes, t
 type Progress = {
   takes: Take[];
   attempts: Take[];
-  videoRequests?: { queued: number; reused: number };
+  videoRequests?: { queued: number; reused: number; replacements?: number };
   current?: number;
   exportJob?: number;
   video?: string;
@@ -87,6 +87,9 @@ export function summary(id: string) {
       const p = series.episodes[story.number];
       const entry = p?.current ?? p?.exportJob;
       const live = entry && !p.video ? status(entry) : undefined;
+      const current = live?.shots[0];
+      const lost = !active && live?.state === "failed" && p?.current && current?.state === "failed" &&
+        current.remoteState === "not_found" && current.remoteId;
       const finished = p?.exportJob && p.video ? status(p.exportJob, true) : undefined;
       const video = finished?.video;
       let state = "未制作";
@@ -95,7 +98,9 @@ export function summary(id: string) {
       return {
         number: story.number, title: story.title, state, shots: story.shots.length, completed: p?.takes.length ?? 0,
         videoRequests: p?.videoRequests,
-        current: live && { jobId: live.jobId, phase: live.detail, shot: live.shots[0]?.state, percent: live.shots[0]?.progress },
+        current: live && { jobId: live.jobId, phase: live.detail, shot: current?.state, percent: current?.progress,
+          remoteState: current?.remoteState, checkedAt: current?.checkedAt, retryAt: current?.retryAt, error: current?.error },
+        replaceLost: lost ? { jobId: entry, remoteId: lost } : undefined,
         video, seconds: p?.duration, ...(p?.exportJob && video ? outputPaths(getJob(p.exportJob).dir) : {}),
         edits: p?.takes.flatMap((t, i) => t.edits.map((s) => (i + 1) + "镜 " + s)),
         review: p?.review,
@@ -107,16 +112,17 @@ export function summary(id: string) {
 }
 
 // 老版用计划号派生随机种子。仅在完整生成请求的哈希命中时沿用，包含原参考素材和补拍序号。
-function reuseLegacySeed(shot: Episode["shots"][number], number: number, index: number, attempt: number) {
+function matchRequest(shot: Episode["shots"][number], number: number, index: number, attempt: number) {
   const request = parameters(shot);
   const find = db.prepare("select 1 from shots where key=?");
-  if (find.get(hash([host, request]))) return;
+  if (find.get(hash([host, request]))) return true;
   for (const { id } of db.prepare("select id from dramaPlans").iterate()) {
     const seed = parseInt(hash([id, number, index, attempt]).slice(0, 7), 16);
     if (!find.get(hash([host, { ...request, seed }]))) continue;
     shot.generate!.seed = seed;
-    return;
+    return true;
   }
+  return false;
 }
 
 async function wait(jobId: number, label: string) {
@@ -152,8 +158,11 @@ async function makeEpisode(id: string, series: Series, story: Story) {
     while (p.attempts.length <= series.script.retakes && p.attempts.every((a) => a.retake ?? a.cost > 0)) {
       series.phase = prefix + " " + (index + 1) + "/" + story.shots.length + " 镜 第" + (p.attempts.length + 1) + "次";
       if (!p.current) {
-        const shot = makeShot(series.script, story, index, p.attempts.length, refs, anchor);
-        reuseLegacySeed(shot, story.number, index, p.attempts.length);
+        const { request: shot, legacyPrompt } = makeShot(series.script, story, index, p.attempts.length, refs, anchor);
+        if (!matchRequest(shot, story.number, index, p.attempts.length) && shot.prompt !== legacyPrompt) {
+          const prior = { ...shot, prompt: legacyPrompt };
+          if (matchRequest(prior, story.number, index, p.attempts.length)) shot.prompt = legacyPrompt;
+        }
         const job = await enqueue(episode.parse({ name, shots: [shot], mode: "review" }));
         p.current = job.jobId;
         if (p.videoRequests) p.videoRequests[job.queued ? "queued" : "reused"]++;
@@ -184,7 +193,11 @@ async function makeEpisode(id: string, series: Series, story: Story) {
   p.video = result.video;
   p.duration = info.duration;
   p.review = p.takes.flatMap((take, i) => take.problems.map((s) => (i + 1) + "镜 " + s));
-  for (const issue of info.visualCheck.issues) p.review.push(issue.at + "秒 " + issue.reason);
+  for (const issue of info.visualCheck.issues) {
+    const range = issue.until > issue.at ? issue.at + "–" + issue.until : issue.at;
+    p.review.push(range + "秒 " + issue.reason);
+  }
+  if (info.visualCheck.truncated) p.review.push("画面告警超过 40 组，请查看各镜原始质检记录");
   for (const issue of info.speechCheck.issues) p.review.push(issue.at + "秒 请复听对白");
   write(id, series);
   console.error(prefix + " 已导出 " + p.video + "，待复核 " + p.review.length + " 处");
@@ -200,6 +213,17 @@ export async function start(input: Request) {
     const selected = series.script.episodes.filter((s) => !input.episodes || input.episodes.includes(s.number));
     if (input.episodes && selected.length !== input.episodes.length) throw Error("集号重复或不存在");
     requireModels(series.script.quality);
+    if (input.replaceLost) {
+      if (input.attach) throw Error("补录任务号和重新生成不能同时使用");
+      const { jobId, remoteId } = input.replaceLost;
+      const progress = selected.map((s) => series.episodes[s.number]).find((p) => p?.current === jobId);
+      if (!progress) throw Error("只能重新生成本次选中集里已丢失的当前任务");
+      if (await replaceLost(jobId, remoteId) && progress.videoRequests) {
+        progress.videoRequests.queued++;
+        progress.videoRequests.replacements = (progress.videoRequests.replacements ?? 0) + 1;
+        write(id, series);
+      }
+    }
     if (input.attach) {
       const jobId = input.attach.jobId;
       if (!selected.some((s) => series.episodes[s.number]?.current === jobId)) throw Error("只能补录本次选中集的当前任务");

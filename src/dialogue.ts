@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { pinyin } from "pinyin-pro";
 import { data, hash, root, run, type Media } from "./media.ts";
 import type { analyzeFrames } from "./vision.ts";
 import { audioWindows, type layout } from "./timeline.ts";
@@ -14,25 +15,30 @@ export type Segment = {
   similarities?: Record<string, number>;
 };
 export type Vision = Awaited<ReturnType<typeof analyzeFrames>>;
-export function framePath(file: string, shot: Shot) {
+export function framePath(file: string, shot: Shot, version = 4) {
   return join(
     data,
     "reviews",
-    "frames" + hash([file, shot.people, shot.props, shot.dialogue, shot.prompt, shot.quality, shot.faceRefs, shot.anchor, 3]) + ".json",
+    "frames" + hash([file, shot.people, shot.props, shot.dialogue, shot.prompt, shot.quality, shot.faceRefs, shot.anchor, version]) + ".json",
   );
 }
 function cached<T>(path: string, file: string): T | undefined {
   const stat = statSync(path, { throwIfNoEntry: false });
   if (stat && stat.mtimeMs >= statSync(file).mtimeMs) return JSON.parse(readFileSync(path, "utf8"));
 }
-export function cachedVision(file: string, shot: Shot) {
-  return cached<Vision>(framePath(file, shot), file);
+export function cachedVision(file: string, shot: Shot, reviewing = false) {
+  return cached<Vision>(framePath(file, shot), file) ?? (reviewing ? undefined : cached<Vision>(framePath(file, shot, 3), file));
 }
 export function transcriptPath(file: string, shot: Shot) {
-  return join(data, "reviews", "asr" + hash([file, shot.quality, shot.speakers, "wordsCampPlus1"]) + ".json");
+  return join(data, "reviews", "asr" + hash([file, shot.quality, shot.speakers, shot.dialogue, "wordsCampPlus2"]) + ".json");
 }
-export function cachedSpeech(file: string, shot: Shot): Segment[] | undefined {
-  return cached<Segment[]>(transcriptPath(file, shot), file);
+export function cachedSpeech(file: string, shot: Shot, reviewing = false): Segment[] | undefined {
+  const result = cached<Segment[]>(transcriptPath(file, shot), file);
+  if (result) return result;
+  const prior = join(data, "reviews", "asr" + hash([file, shot.quality, shot.speakers, "wordsCampPlus1"]) + ".json");
+  const saved = cached<Segment[]>(prior, file);
+  if (reviewing && saved?.[0]?.words && leadIn(shot, saved[0].words)) return;
+  return saved;
 }
 
 export function normalize(value: string) {
@@ -40,6 +46,36 @@ export function normalize(value: string) {
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+// 只考虑首段内接回剧本开头的长句。重读、短对白及与剧本共享词组的前缀交给人工复听。
+export function leadIn(shot: Shot, words: WordTime[]) {
+  const expected = normalize(shot.dialogue?.[0] ?? "");
+  if (expected.length < 6 || !shot.speakers.length) return;
+  const text = words.map((w) => w.text).join("");
+  const at = text.indexOf(expected.slice(0, 6));
+  if (at < 4 || words.length !== text.length || words[at].start - words[at - 1].start < 0.38 ||
+      !expected.startsWith(text.slice(at))) return;
+  const script = normalize(shot.dialogue!.join(""));
+  for (let i = 0; i <= at - 3; i++) if (script.includes(text.slice(i, i + 3))) return;
+  return at;
+}
+
+// 只放行少量同音替字，数词、否定词和读音不同的专名仍应复核或补拍。
+export function sameReading(heard: string, expected: string) {
+  if (heard === expected) return true;
+  if (heard.length < 4 || heard.length !== expected.length) return false;
+  let changes = 0;
+  for (let i = 0; i < heard.length; i++) {
+    if (heard[i] === expected[i]) continue;
+    const pair = heard[i] + expected[i];
+    if (++changes > 2 || changes * 4 > heard.length || !/^\p{Script=Han}{2}$/u.test(pair) ||
+        /[零〇一二三四五六七八九十百千万亿两不没未别无莫非否勿]/.test(pair)) return false;
+  }
+  const a = pinyin(heard, { type: "array" });
+  const b = pinyin(expected, { type: "array" });
+  return a.length === heard.length && b.length === a.length && a.every((v, i) =>
+    v === b[i] || (/^[的得地]{2}$/.test(heard[i] + expected[i]) && /^d[eé]$/.test(v) && /^d[eé]$/.test(b[i])));
 }
 
 // 逐字编辑距离。片段匹配保留原文起止位置，重复台词只向后查找。
@@ -82,10 +118,10 @@ function align(words: string, source: string, partial = true) {
 export function compare(shot: Shot, segments: Segment[]) {
   const expected = shot.dialogue ?? [...shot.prompt.matchAll(/[“"]([^”"]+)[”"]/g)].map((m) => m[1]);
   const provided = !!shot.dialogue || expected.length > 0;
-  const raw = expected
-    .join("")
-    .normalize("NFKC")
-    .replace(/[^\p{L}\p{N}]/gu, "");
+  const clauses = expected.join("，").normalize("NFKC").split(/[^\p{L}\p{N}]+/gu).filter(Boolean);
+  const raw = clauses.join("");
+  let length = 0;
+  const stops = clauses.map((clause) => length += clause.length);
   const script = raw.toLowerCase();
   // 普通话第三人称代词同音。仅对齐时合并，字幕取剧本原字，质检分数保留逐字差异。
   const spoken = script.replace(/[她它]/g, "他");
@@ -99,12 +135,20 @@ export function compare(shot: Shot, segments: Segment[]) {
   const matches = segments.map(({ start, end, text, words: times, similarities }) => {
     const words = normalize(text);
     const sound = words.replace(/[她它]/g, "他");
-    const hit = align(sound, spoken.slice(cursor));
+    const remaining = spoken.slice(cursor);
+    const hit = align(sound, remaining);
+    const homophone = hit.score < 0.8 && sameReading(sound, remaining.slice(0, sound.length));
+    if (homophone) {
+      hit.start = 0;
+      hit.end = sound.length;
+    }
     const dialogueScore = cursor && hit.score < 1 ? Math.max(hit.score, align(sound, spoken).score) : hit.score;
     const promptScore = align(words, directions).score;
-    const matched = hit.score >= 0.8 && (words.length > 2 || (hit.score === 1 && hit.start === 0));
+    const matched = homophone || (hit.score >= 0.8 && (words.length > 2 || (hit.score === 1 && hit.start === 0)));
     const caption = matched ? raw.slice(cursor + hit.start, cursor + hit.end) : undefined;
     const position = cursor + hit.start;
+    const breaks = caption ? stops.filter((p) => p > position && p < position + caption.length)
+      .map((p) => p - position) : [];
     if (matched) {
       if (hit.start) unmatched.push(raw.slice(cursor, cursor + hit.start));
       cursor += hit.end;
@@ -140,7 +184,7 @@ export function compare(shot: Shot, segments: Segment[]) {
     const mismatchAt = intended && intended !== sound
       ? (times?.find((_, i) => sound[i] !== intended[i]) ?? times?.at(-1))?.start : undefined;
     return { start, end, text, words: times, similarities, speaker, voiceScore, voiceMismatch, mismatchAt,
-      dialogueScore, promptScore, suspected, caption, shared };
+      dialogueScore, promptScore, suspected, caption, breaks, shared };
   });
   if (cursor < raw.length) unmatched.push(raw.slice(cursor));
   const coverage = script.length ? covered / script.length : 0;
@@ -233,7 +277,7 @@ export function captionPolicy(frames: Vision["frames"], speech: DialogueReport["
   const w = Math.floor(h * info.width / info.height / 2) * 2;
   const crop = conflict && !embedded.size && w * h >= info.width * info.height * 0.85
     ? [Math.floor((info.width - w) / 4) * 2, 0, w, h] : undefined;
-  return { embedded, matched, conflict, crop };
+  return { embedded, matched, conflict, crop, conflictFrames: candidates.size };
 }
 
 export function readReviews(dir: string): Report[] | undefined {
@@ -289,7 +333,22 @@ export function reviewVisuals(
     if (weak.length >= 3 && weak.length > frames.length / 2)
       issues.push({ ...position(weak[0].at), person, reason: "入剪区间的原片抽帧角色相似度低" });
   }
-  return { issues: issues.slice(0, 40), truncated: issues.length > 40, cropped, preserved, unchecked };
+  // 先合并同一段连续的 OCR 告警，再限制报告长度，避免前几个镜头耗尽后面镜头的名额。
+  const groups: (typeof issues[number] & { until?: number; count: number })[] = [];
+  const last = new Map<string, typeof groups[number]>();
+  for (const issue of issues) {
+    const key = issue.index + "/" + issue.reason;
+    const prior = last.get(key);
+    if (prior && prior.at != null && issue.at != null && issue.at - (prior.until ?? prior.at) <= 1.1) {
+      prior.until = issue.at;
+      prior.count++;
+    } else {
+      const group = { ...issue, count: 1 };
+      groups.push(group);
+      last.set(key, group);
+    }
+  }
+  return { issues: groups.slice(0, 40), truncated: groups.length > 40, cropped, preserved, unchecked };
 }
 
 // 按真实音源计算风险。removeAudio 会挪动后半段，mute 则保留时间。

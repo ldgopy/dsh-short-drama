@@ -324,6 +324,26 @@ export async function analyzeFrames(file: string, shot: Shot) {
       text,
     });
   }
+  // 白字叠在地图等复杂背景上时容易漏检。多帧确认字幕位置后，仅复读该行，且必须命中剧本。
+  const bands = results.flatMap((f) => f.text.filter((t) => t.reason === "原片内嵌字幕" && t.confidence >= 0.9 &&
+    t.text.length >= 4 && Math.abs(t.center - 0.5) < 0.08 && t.topRatio > 0.62).map((t) => t.topRatio)).sort((a, b) => a - b);
+  const band = bands[Math.floor(bands.length / 2)];
+  if (bands.filter((y) => Math.abs(y - band) < 0.025).length >= 2) {
+    const top = Math.floor((band - 0.01) * height);
+    const h = Math.min(height - top, Math.round(height * 0.058));
+    for (const [i, frame] of results.entries()) {
+      const prior = frame.text.find((t) => Math.abs(t.topRatio - band) < 0.025 && Math.abs(t.center - 0.5) < 0.1);
+      if (prior?.reason === "原片内嵌字幕") continue;
+      const offset = i * n + top * width * 3;
+      const pixels = frames.subarray(offset, offset + h * width * 3);
+      const line = await readLine(image({ pixels, width, height: h }).threshold(190), width, h, high ? "small" : "tiny");
+      const words = line.text.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+      if (line.confidence < 0.85 || words.length < Math.max(4, prior?.text.length ?? 0) || !dialogue.includes(words)) continue;
+      const match = { ...line, reason: "原片内嵌字幕", topRatio: band, center: 0.5 };
+      if (prior) Object.assign(prior, match);
+      else frame.text.push(match);
+    }
+  }
   const flags = new Set<string>();
   const clothesScores = results.map((f) => f.costume).filter((s) => s != null);
   if (clothesScores.length >= 3 && Math.max(...clothesScores) < 0.35) flags.add("服装区域相似度低");
