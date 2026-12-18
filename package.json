@@ -3,6 +3,7 @@
   "version": "0.3.2",
   "description": "在 DeepSeek Harness 里用一个视频模型制作连续短剧，跨镜复用人像与音色，本地质检、剪辑并逐集导出。",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./lib/index.js",
   "engines": {

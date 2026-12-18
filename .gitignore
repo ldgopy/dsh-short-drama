@@ -17,6 +17,11 @@ __pycache__/
 *.env.*
 !.env.example
 .npmrc
+.git-credentials
+.netrc
+_netrc
+settings.json
+*.local.json
 *.pem
 *.key
 *.p12
@@ -33,6 +38,10 @@ output/
 models/
 fonts/
 qwenEnv/
+# 单独复制出来的制作计划和报告可能包含剧本、音色引用及本机路径
+plan.json
+review.json
+export.json
 *.sqlite*
 *.db
 *.db-shm

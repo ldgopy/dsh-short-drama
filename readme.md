@@ -75,10 +75,10 @@ $cli = Read-Host "请输入 dsh.cmd 的完整路径"
 
 重新启动 Harness，打开 **设置 → 模型 → 自定义模型 API**。已有 H3 提供商时可直接核对以下几项。
 
-| 设置项 | 填写示例 |
+| 设置项 | 填写说明 |
 | --- | --- |
-| 提供商 ID | `minimaxh3` |
-| API 地址 | `http://127.0.0.1:30012/v1`，请替换为实际服务地址 |
+| 提供商 ID | 使用你在 Harness 中为视频服务设置的标识 |
+| API 地址 | 填写你自己的 H3 服务基址，以 `/v1` 结尾。插件从 Harness 读取地址，未预设服务器或端口 |
 | 模型 ID | `MiniMaxAI/MiniMax-H3` 或 `MiniMax-H3`，与服务返回值一致 |
 | API 密钥 | 按服务要求在 Harness 设置中填写，请勿粘贴到对话或源码中 |
 
@@ -260,3 +260,7 @@ npm run build
 - **语音与文字**　[SenseVoice](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09) · [Silero VAD](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) · [CAM++](https://huggingface.co/csukuangfj/speaker-embedding-models) · [Qwen3-ASR 与 ForcedAligner](https://github.com/QwenLM/Qwen3-ASR) · [pinyin-pro](https://github.com/zh-lx/pinyin-pro)
 - **画面**　[OpenCV Zoo](https://github.com/opencv/opencv_zoo) · [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) · [MobileNetV2](https://huggingface.co/onnxmodelzoo/mobilenetv2-12) · [DINOv2 Small](https://huggingface.co/onnx-community/dinov2-small)
 - **字体与剪辑**　[Noto CJK](https://github.com/notofonts/noto-cjk) · [Jellyfin FFmpeg](https://github.com/jellyfin/jellyfin-ffmpeg)
+
+## 开源协议
+
+本项目采用 [Apache License 2.0](license.txt)（`Apache-2.0`）。第三方依赖、模型权重和字体分别适用其各自的许可。
