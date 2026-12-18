@@ -1,6 +1,8 @@
 import { renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { asset, db, ffmpeg, hash, writeAtomic } from "./media.ts";
+import { corrupted, hash } from "./content.ts";
+import { db } from "./storage.ts";
+import { asset, ffmpeg, writeAtomic } from "./media.ts";
 import type { Episode, Span } from "./spec.ts";
 import { layout, metadata } from "./timeline.ts";
 import { recheckSpeech, reviewCuts, reviewVisuals } from "./dialogue.ts";
@@ -37,12 +39,6 @@ function time(t: number) {
     String(value % 100).padStart(2, "0")
   );
 }
-export function corrupted(text: string) {
-  return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd\ue000-\uf8ff]|[?？□]{3,}|锟斤拷|烫烫烫|屯屯屯|(?:[ÃÂäåæçèé][\u0080-\u00bf]{1,2}){2,}/u.test(
-    text,
-  );
-}
-
 // ASS 的定位文本不会自动收进安全区。先按标点分行，再按最长一行限制字号。
 function titleLines(text: string, width: number, maxSize: number) {
   const chars = [...text.replace(/[{}\\\r\n]/g, "")];
@@ -130,7 +126,6 @@ export async function render(
       return [path, stat.size, stat.mtimeMs, c.start, c.end, c.crop, c.flip, c.look, c.fadeOut];
     }),
   ]);
-  db.exec("create table if not exists pictures (key text primary key,file text,size integer,mtime real)");
   const cached = db.prepare("select * from pictures where key=?").get(pictureKey);
   const prior = cached ? String(cached.file) : undefined;
   const stat = prior && statSync(prior, { throwIfNoEntry: false });

@@ -3,34 +3,18 @@ import {
   createReadStream,
   createWriteStream,
   existsSync,
-  mkdirSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { join, extname } from "node:path";
-import { home } from "./resources.ts";
+import { data, db, root } from "./storage.ts";
 import { ffmpegPath, ffprobePath } from "./runtime.ts";
 import { pipeline } from "node:stream/promises";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { DatabaseSync } from "node:sqlite";
 
-export const root = home;
-const instance = process.env.DRAMA_INSTANCE ?? "";
-if (instance && !/^drama[a-f0-9]{16}$/.test(instance)) throw Error("制作实例标识无效");
-export const data = join(root, "data", instance);
-export const output = join(root, "output", instance);
-for (const dir of [data, output, join(data, "assets"), join(data, "shots"), join(data, "reviews")])
-  mkdirSync(dir, { recursive: true });
-export const db = new DatabaseSync(join(data, "jobs.sqlite"));
-db.exec("pragma busy_timeout=10000; pragma journal_mode=WAL; pragma synchronous=FULL;");
-db.exec("create table if not exists assets (name text primary key, info text not null)");
-
-export function hash(input: unknown) {
-  return createHash("sha256").update(JSON.stringify(input)).digest("hex");
-}
 export function writeAtomic(path: string, content: string | Buffer) {
   const temp = path + ".tmp" + randomUUID();
   try {
@@ -158,7 +142,6 @@ export async function probe(path: string): Promise<Media> {
   };
 }
 // 仅供已落盘的镜头和预览使用。下载验收与成片校验始终直接调用 probe。
-db.exec("create table if not exists mediaInfo(file text primary key, size integer, mtime real, info text)");
 export async function cachedProbe(file: string): Promise<Media> {
   const { size, mtimeMs } = statSync(file);
   const row = db.prepare("select info from mediaInfo where file=? and size=? and mtime=?").get(file, size, mtimeMs);

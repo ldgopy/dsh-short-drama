@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { createRequire } from "node:module";
 
-import { asset, ffmpeg, cachedProbe, root } from "./media.ts";
-import { corrupted } from "./render.ts";
+import { asset, ffmpeg, cachedProbe } from "./media.ts";
+import { root } from "./storage.ts";
+import { corrupted } from "./content.ts";
 import type { Shot } from "./spec.ts";
 
 const { InferenceSession, Tensor }: typeof import("onnxruntime-common") = createRequire(import.meta.url)(
@@ -22,7 +23,7 @@ function image(frame: Frame) {
   return sharp(frame.pixels, { raw: { width: frame.width, height: frame.height, channels: 3 } });
 }
 async function resize(
-  src: sharp.Sharp,
+  src: Sharp,
   width: number,
   height: number,
   fit: "fill" | "contain" = "fill",
@@ -137,13 +138,13 @@ async function faces(frame: Frame, compare = true) {
   }
   return result;
 }
-async function feature(input: sharp.Sharp, high: boolean) {
+async function feature(input: Sharp, high: boolean) {
   const { first } = await infer(high ? "dinoSmall" : "props", await resize(input, 224, 224));
   const output = first.data as Float32Array;
   // DINOv2 的首个 token 是整图特征，后面为局部块。
   return high ? output.slice(0, first.dims[2]) : output;
 }
-async function readLine(crop: sharp.Sharp, w: number, h: number, variant: string) {
+async function readLine(crop: Sharp, w: number, h: number, variant: string) {
   const width = Math.max(8, Math.min(960, Math.round((w * 48) / h)));
   const frame = await resize(crop, width, 48);
   const name = variant + "Read";

@@ -1,5 +1,5 @@
 import { plan, produce, status } from "./contract.ts";
-import { requireMedia } from "./runtime.ts";
+import { requireMedia, requireNative } from "./runtime.ts";
 import type { Video } from "./video.ts";
 
 async function run() {
@@ -10,8 +10,10 @@ async function run() {
     if (bytes > 8 * 1024 * 1024) throw Error("分镜计划超过 8 MiB，请分批规划");
     chunks.push(chunk);
   }
-  const { input, video }: { input: unknown; video: Video } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const { input, video }: { input: unknown; video?: Video } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   const action = process.argv[2];
+  const planId = action === "dramaStatus" ? status.parse(input).planId : undefined;
+  if (action === "dramaStatus" && !planId) return (await import("./diagnostics.ts")).diagnose();
   if (!video?.instance) throw Error("缺少短剧任务目录标识");
   if (action === "dramaProduce" && (!video.host || !video.model)) throw Error("缺少 Harness 视频模型配置");
   // 只在本次运行器内设置，后台 worker 沿用启动时的服务快照。
@@ -19,12 +21,13 @@ async function run() {
   process.env.DRAMA_VIDEO_URL = video.host ?? "";
   process.env.DRAMA_VIDEO_MODEL = video.model ?? "";
   process.env.DRAMA_VIDEO_TOKEN = video.token ?? "";
-  const production = await import("./production.ts");
-  if (action === "dramaPlan") return production.save(plan.parse(input));
-  if (action === "dramaStatus") return production.summary(status.parse(input).planId);
+  if (action === "dramaPlan") return (await import("./plans.ts")).save(plan.parse(input));
+  if (planId) return (await import("./status.ts")).summary(planId);
   if (action === "dramaProduce") {
     const request = produce.parse(input);
+    const production = await import("./production.ts");
     requireMedia();
+    requireNative();
     return production.start(request);
   }
   throw Error("未知短剧操作");

@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
-import { existsSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, statSync } from "node:fs";
 
 export const home = process.env.DRAMA_HOME || join(homedir(), ".dshShortDrama");
 if (!isAbsolute(home)) throw Error("DRAMA_HOME 必须为绝对路径");
@@ -146,6 +147,14 @@ export const resources = [
 ];
 
 export type Quality = "light" | "high";
+export type Resource = (typeof resources)[number];
+
+export async function verified(file: string, item: Resource) {
+  if (statSync(file, { throwIfNoEntry: false })?.size !== item.size) return false;
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex") === item.sha256;
+}
 
 export function selectedResources(quality: Quality) {
   return resources.filter((r) => !r.high || quality === "high");

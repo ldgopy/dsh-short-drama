@@ -1,0 +1,101 @@
+// Mirror Desktop's profile template, ASAR installation anchor and package manager.
+import assert from "node:assert/strict";
+import { readFileSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { delimiter, dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const [, , phase, root] = process.argv;
+assert(process.versions.electron && process.cwd() === root && process.env.DSH_HOME === join(root, "Harness"));
+const resources = join(dirname(process.execPath), "resources");
+const runtime = join(resources, "runtime");
+const require = createRequire(join(resources, "app.asar", "dsh", "package.json"));
+const installAnchor = require.resolve("@deepseek-ai/dsh/package.json");
+const { initProfile, loadLayeredEnv, loadProfileDirectory } = require("@deepseek-ai/dsh-app-boot");
+const { PROFILE_TEMPLATES } = require("@deepseek-ai/dsh-official-bundles");
+const { runProfile } = require("@deepseek-ai/dsh/profile-boot");
+const dir = join(process.env.DSH_HOME, "profiles", "desktop");
+const plugin = dirname(import.meta.dirname);
+const manifest = JSON.parse(readFileSync(join(plugin, "package.json")));
+process.env.DSH_PRIMARY_RUNTIME = join(runtime, "primary-runtime");
+process.env.DSH_CLIENT_VERSION = require(installAnchor).version;
+mkdirSync(dir, { recursive: true });
+initProfile(dir, [...PROFILE_TEMPLATES.web.bundles, "@deepseek-ai/dsh-desktop-host"]);
+const profile = loadProfileDirectory("dsh", dir, installAnchor);
+const { ctx, shutdown } = await runProfile({
+  environment: loadLayeredEnv("dsh"), profile: "desktop", resolvedProfile: { profile, installAnchor },
+  patchFiles: [], args: ["--no-open", "--host", "127.0.0.1", "--port", "0"],
+  packageManager: {
+    command: process.execPath,
+    args: ["--expose-internals", join(process.env.DSH_PRIMARY_RUNTIME, "dependencies", "pnpm", "bin", "pnpm.mjs")],
+    env: { ELECTRON_RUN_AS_NODE: "1", DSH_DESKTOP_NODE_EXECUTABLE: process.execPath,
+      PATH: join(runtime, "bin") + delimiter + process.env.PATH },
+  },
+});
+
+async function verify() {
+  if (phase === "install") {
+    assert.equal(ctx.tools.get("dramaPlan"), undefined);
+    const result = await ctx.pluginManager.installBundle(plugin, { enabled: true });
+    assert.equal(result.application, "applied", JSON.stringify(result.error));
+  }
+  const bundle = (await ctx.pluginManager.listBundles()).find((b) => b.name === manifest.name);
+  assert(bundle?.installed && bundle.enabled && !bundle.error && bundle.rows.some((row) => row.entryId), JSON.stringify(bundle));
+  assert.equal(bundle.version, manifest.version);
+  assert.equal(bundle.meta?.title.zh, "短剧制作");
+  assert.equal(bundle.meta?.title.en, "Short Drama");
+  // Simulate launching Desktop from the start menu without Node in its search path.
+  process.env.PATH = process.platform === "win32" ? join(process.env.SystemRoot, "System32") : root;
+  const { id: agentPreset } = await ctx.agentPresets.resolve();
+  const { agent } = await ctx.agents.create({
+    sessionId: "test-" + phase, meta: { cwd: root, agentPreset },
+    agentOptions: { provider: "offline-test", model: "offline-test" },
+    setup: async (scope) => { await ctx.agentPresets.mount(scope, agentPreset); },
+  });
+  const visible = ctx.tools.getAll(agent).map((tool) => tool.name);
+  for (const name of ["dramaPlan", "dramaProduce", "dramaStatus"]) assert(visible.includes(name), name);
+  const exec = { agent, signal: AbortSignal.timeout(180000), callId: "test-call", rootCallId: "test-root" };
+  const call = async (name, args) => JSON.parse(await ctx.tools.get(name, agent).execute(args, exec));
+  const check = await call("dramaStatus", {});
+  assert.equal(check.version, manifest.version);
+  assert.equal(check.h3Configured, phase !== "install");
+  assert.equal(check.localReady, phase === "render", JSON.stringify(check));
+  assert.equal(check.issues.length, phase === "render" ? 0 : 1, JSON.stringify(check));
+  assert.equal(check.submitted, false);
+  if (phase === "install") return;
+  const saved = await call("dramaPlan", { title: "安装验证", style: "竖屏", cast: [], retakes: 0,
+    episodes: [{ number: 1, title: "空镜", shots: [{ seconds: 4, visual: "树叶飘落" }] }] });
+  assert.equal(saved.submitted, false);
+  assert.equal(saved.videoProvider, "drama-test");
+  const args = { planId: saved.planId };
+  const status = await call("dramaStatus", args);
+  assert.equal(status.phase, "已规划");
+  const job = await call("dramaProduce", args);
+  const outcome = await ctx.jobs.wait(job.jobId, 150000, agent.id);
+  if (phase === "restart") {
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.detail, /npm run setup/);
+    return;
+  }
+  assert.equal(outcome.status, "completed", outcome.detail);
+  const { episodes: [episode] } = await call("dramaStatus", args);
+  const report = JSON.parse(readFileSync(episode.report));
+  assert.equal(report.decoded, true);
+  assert.deepEqual([report.width, report.height, report.frameCount], [720, 1280, 144]);
+  assert.equal(episode.videoRequests.queued, 1);
+  const replay = await call("dramaProduce", args);
+  assert.equal((await ctx.jobs.wait(replay.jobId, 30000, agent.id)).status, "completed");
+  // Allow the detached worker to release its SQLite handles after the idle grace period.
+  await sleep(9000);
+}
+
+try {
+  await verify();
+  console.log("PASS", phase, "Desktop", process.env.DSH_CLIENT_VERSION, manifest.name, manifest.version);
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await shutdown.shutdown(process.exitCode || 0);
+  process.exit();
+}

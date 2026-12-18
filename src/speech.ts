@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-import { asset, ffmpeg, cachedProbe, modelWorker, root, writeAtomic } from "./media.ts";
+import { asset, ffmpeg, cachedProbe, modelWorker, writeAtomic } from "./media.ts";
+import { root } from "./storage.ts";
 import { modelDir, qwenPython, qwenEntry } from "./resources.ts";
 import type { Shot } from "./spec.ts";
 import { getJob } from "./jobs.ts";

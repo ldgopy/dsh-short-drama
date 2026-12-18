@@ -16,17 +16,23 @@
 请帮我在当前 DeepSeek Harness 配置中安装并启用 dsh-short-drama。
 仓库 https://github.com/ldgopy/dsh-short-drama
 
-先用 plugin_manager 的 list_bundles 检查是否已安装。已安装就检查启用状态，不重复安装。
+先用 plugin_manager 的 list_bundles 查找 dsh-short-drama，若有 nextOffset 继续翻页。
+若已安装就检查启用状态，按需用 set_bundle 启用，不重复安装。
 首次安装请检查 Node.js 24+ 和 npm，把仓库克隆或下载解压到用户目录下可长期保留的新文件夹。
-进入含 package.json 的插件目录，依次执行 npm ci 和 npm run setup，只安装默认轻量版。
+进入含 package.json 的插件目录，依次执行 npm ci --include=dev --include=optional 和 npm run setup，只安装默认轻量版。
 两条命令都成功后，用 plugin_manager 的 install_bundle 安装，target 填插件目录的绝对路径。
-请报告安装目录和启用结果。如需重启或有步骤失败，请说明下一步。
+检查 application 和 list_bundles 中的 installed、enabled、error。若已生效，调用 dramaStatus，参数为 {}。
+请报告安装目录、版本和自检结果。如需重启或有步骤失败，请说明下一步。
 只安装插件，不读取或索要 API 密钥，不提交视频生成任务。
 ```
 
 **2. 按提示确认安装。** 首次需要联网下载依赖、字体和约 326 MiB 的轻量资源。若 Harness 提示需要重启，完全退出后重新打开。请保留插件目录和其中的 `node_modules`。
 
-**3. 在新对话里验证。** 发送“请检查当前可用工具中是否有 `dramaPlan`、`dramaProduce` 和 `dramaStatus`，只列出检查结果，不调用工具生成视频。”三个工具都可用后，按[连接视频服务](#连接视频服务)配置自己的 H3，再[试拍两镜](#试拍两镜)。
+**3. 在新对话里验证。** 在插件列表找到“短剧制作”（`dsh-short-drama`）并确认已启用。新建对话，发送下面这段话。
+
+> 请检查当前会话能否使用 dramaPlan、dramaProduce 和 dramaStatus。实际调用一次 dramaStatus，参数为 {}，返回版本、localReady、h3Configured 和 issues。不要调用生成工具。
+
+能返回版本说明工具已执行。`localReady: true` 表示 FFmpeg、FFprobe、语音和视觉依赖、轻量模型及字体通过检查。若为 `false`，按 `issues` 修复后再自检。`h3Configured` 只表示在设置里找到了匹配的模型，不测试服务连通性或额度。未配置时返回 `false` 属于正常情况，按[连接视频服务](#连接视频服务)配置后再[试拍两镜](#试拍两镜)。
 
 > [!TIP]
 > **安装和检查工具不会消耗视频生成额度。** 如果当前对话无法使用终端或 `plugin_manager`，请使用[手动安装](#手动安装)。
@@ -65,38 +71,35 @@
 | 视频服务 | 支持有声生成和图像、音频参考的 H3 服务，本地或云端均可 |
 | 本地质检 | 默认使用 CPU，轻量资源约 326 MiB。仅高质量模式需要另装 Python |
 
-Windows x64 已实测。项目也提供 macOS arm64 和 Linux x64 的 FFmpeg 可选依赖，这两个平台尚未实机验证。
+已在 Windows x64 的 Desktop 0.3.0-rc.3 宿主验证。macOS arm64 和 Linux x64 也提供 FFmpeg 可选依赖，尚未验证这两个平台的 Desktop。Linux 只使用 CPU 时，可在安装前执行 `export ONNXRUNTIME_NODE_INSTALL=skip`，跳过额外的 CUDA 下载。
 
 ### 2. 安装插件
 
 从 GitHub 选择 **Code → Download ZIP** 并解压，或克隆本仓库。把源码放到准备长期保留的目录，在含有 `package.json` 的目录里打开终端，执行以下命令。
 
 ```sh
-npm ci
+npm ci --include=dev --include=optional
 npm run setup
 ```
 
-安装程序会编译插件、检查 FFmpeg 和 FFprobe、下载并校验轻量模型与中文字体。首次安装需要联网。下载中断时，重跑 `npm run setup` 即可续传。
+安装程序会编译插件、检查 FFmpeg、FFprobe 和本机原生依赖，下载并校验轻量模型与中文字体。首次安装需要联网。下载中断时，重跑 `npm run setup` 即可续传。只想先验证工具加载时，第二步可改用 `npm run build`，制作前再补跑 `npm run setup`。
 
-退出正在使用该配置的 Harness，然后在同一目录执行以下命令。PowerShell、macOS 和 Linux 均可使用。
+**先打开一次 Desktop 初始化配置，再完全退出，包括托盘进程。** 管理 `desktop` 配置要使用 [Desktop 自带的命令行](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md)。Windows 在插件目录打开 PowerShell，按提示输入安装目录中 `resources/runtime/cli/bin/dsh.cmd` 的完整路径。
+
+```powershell
+$cli = Read-Host "请输入 Desktop 自带 dsh.cmd 的完整路径"
+& $cli plugin --profile desktop add "$PWD" --offline
+& $cli plugin --profile desktop list
+```
+
+如果 Desktop 自带的 `dsh` 已在 PATH 中，可直接执行以下命令。macOS 和 Linux 也可用安装目录下 `runtime/cli/bin/dsh` 的完整路径替换命令名。
 
 ```sh
 dsh plugin --profile desktop add "$PWD" --offline
+dsh plugin --profile desktop list
 ```
 
-<details>
-<summary>Windows 提示找不到 dsh 命令</summary>
-
-在 Harness Desktop 安装目录中找到 `resources/runtime/cli/bin/dsh.cmd`，再回到插件目录，用 PowerShell 执行以下两行。
-
-```powershell
-$cli = Read-Host "请输入 dsh.cmd 的完整路径"
-& $cli plugin --profile desktop add "$PWD" --offline
-```
-
-</details>
-
-这里采用本地目录链接安装。**请保留源码目录和 `node_modules`**。`--offline` 只作用于添加插件这一步。使用其他 Harness 配置时，把 `desktop` 换成对应的配置名。
+列表应包含指向插件目录的 `dsh-short-drama` 链接。**请保留源码目录、`lib` 和 `node_modules`**，重新打开 Desktop，按上方第 3 步自检。`--offline` 只用于添加本地插件。直接把 GitHub 地址交给插件管理器会缺少构建产物，请使用已编译的本地目录。
 
 ## 连接视频服务
 
@@ -251,7 +254,7 @@ GET /v1/videos/{id}/content
 <summary>下载中断，或启动时找不到 Node 和 FFmpeg</summary>
 
 - **资源下载**　重跑对应模式的安装命令。安装程序会按 SHA-256 校验已下载文件并续传。使用镜像时，将 `DRAMA_MODEL_BASE` 指向支持 HTTP Range 的 HTTPS 地址，按[资源清单](src/resources.ts)保留相对路径。
-- **Node.js**　确保桌面应用能找到 Node.js 24 或更高版本，或设置 `DRAMA_NODE` 为可执行文件的绝对路径。
+- **Node.js**　安装编译时需要 Node.js 24+。运行时默认沿用 Desktop 宿主的 Node 环境。若之前设置过 `DRAMA_NODE`，请检查其是否指向有效的 Node.js 24+ 可执行文件，或移除该变量并重启 Desktop。
 - **FFmpeg**　请保留 npm 可选依赖。也可以安装支持 libass 和 libx264 的 FFmpeg 及 FFprobe，加入 PATH 或分别设置 `DRAMA_FFMPEG`、`DRAMA_FFPROBE`。
 
 </details>
@@ -270,7 +273,7 @@ GET /v1/videos/{id}/content
 
 退出 Harness，在原目录更新源码，执行 `npm ci` 和对应模式的安装命令，再重启。若移动过源码目录，请在新位置重新添加插件。
 
-卸载时使用安装标识 `dsh-short-drama`。卸载后用户数据和成片仍会保留。
+退出 Desktop 后用自带命令行卸载。Windows 可在之前的 PowerShell 窗口执行 `& $cli plugin --profile desktop remove dsh-short-drama`。卸载后用户数据和成片仍会保留。
 
 ```sh
 dsh plugin --profile desktop remove dsh-short-drama
@@ -280,12 +283,16 @@ dsh plugin --profile desktop remove dsh-short-drama
 
 ## 开发与资源
 
-从[工具入口](src/index.ts)和[分镜契约](src/contract.ts)了解三个工具的参数。一次制作由[制作编排](src/production.ts)串起[分镜与参考](src/story.ts)、[任务队列](src/jobs.ts)、[音画质检](src/review.ts)、[选片剪修](src/edit.ts)和[成片导出](src/render.ts)。
+[工具入口](src/index.ts)按[分镜契约](src/contract.ts)注册工具，通过[子进程](src/bridge.ts)执行[自检](src/diagnostics.ts)、[保存计划](src/plans.ts)、[查询状态](src/status.ts)或[制作](src/production.ts)。[存储层](src/storage.ts)管理 SQLite 表和事务。制作依次经过[任务队列](src/jobs.ts)、[音画质检](src/review.ts)、[选片剪修](src/edit.ts)和[成片导出](src/render.ts)。
 
 ```sh
 npm run typecheck
-npm run build
+npm test
+npm run test:desktop -- "Desktop 可执行文件的完整路径"
+npm run test:desktop -- "Desktop 可执行文件的完整路径" --render
 ```
+
+`npm test` 无需安装 Desktop 或下载模型。后两条命令需要已安装的 Desktop，Windows 传入 `DeepSeek Harness.exe`。测试在临时配置中启动安装包内的宿主，验证插件管理器安装、重启加载、会话工具调用和缺少资源时的拦截。加 `--render` 前先运行 `npm run setup`，测试会复制轻量资源，用本机模拟 H3 提供测试视频，检查导出、解码和重复制作。测试不会修改日常配置或消耗视频额度。
 
 第三方模型和字体在安装时下载。具体版本、来源与校验值见[资源清单](src/resources.ts)，依赖版本见[锁文件](package-lock.json)。使用或分发前请查阅对应项目的说明与许可。
 

@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
-import { cachedProbe, data, db, ffmpeg, probe } from "./media.ts";
+import { data, db } from "./storage.ts";
+import { cachedProbe, ffmpeg, probe } from "./media.ts";
 import { motionFilter, motionScan } from "./motion.ts";
 
 export const meterFilter = "ebur128=peak=true:framelog=verbose";
@@ -43,7 +44,6 @@ export async function verify(file: string, segments?: Parameters<typeof motionSc
 }
 
 // 只缓存原片的完整扫描，导出成片仍逐次解码验收。
-db.exec("create table if not exists scans(file text primary key, size integer, mtime real, result text)");
 export async function scanSource(file: string): ReturnType<typeof verify> {
   const { size, mtimeMs } = statSync(file);
   const row = db.prepare("select result from scans where file=? and size=? and mtime=?").get(file, size, mtimeMs);

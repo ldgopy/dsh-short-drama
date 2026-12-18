@@ -1,6 +1,5 @@
-import { hash } from "./media.ts";
+import { corrupted, hash } from "./content.ts";
 import { shotSpec, unique } from "./spec.ts";
-import { corrupted } from "./render.ts";
 import type { Script, Story } from "./contract.ts";
 
 export type Reference = {

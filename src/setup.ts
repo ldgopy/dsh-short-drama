@@ -1,20 +1,12 @@
-import { createHash } from "node:crypto";
-import { appendFileSync, createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { home, modelDir, fontDir, qwenEnv, qwenPython, qwenEntry, resourcePath, selectedResources, type resources } from "./resources.ts";
-import { requireMedia } from "./runtime.ts";
-
-type Resource = (typeof resources)[number];
-
-async function verified(file: string, item: Resource) {
-  if (statSync(file, { throwIfNoEntry: false })?.size !== item.size) return false;
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return hash.digest("hex") === item.sha256;
-}
+import {
+  home, modelDir, fontDir, qwenEnv, qwenPython, qwenEntry, resourcePath, selectedResources, verified, type Resource,
+} from "./resources.ts";
+import { requireMedia, requireNative } from "./runtime.ts";
 
 async function download(urls: string[], start: number, end: number, size: number) {
   for (let attempt = 0; ; attempt++) {
@@ -90,6 +82,7 @@ try {
 }
 console.log("视频服务使用 DeepSeek Harness 设置中的 H3 模型");
 requireMedia();
+requireNative();
 console.log("质检资源目录", modelDir);
 const high = process.argv.includes("--high");
 if (high) {

@@ -3,17 +3,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { asset, data, db, hash, output, root } from "./media.ts";
+import { asset } from "./media.ts";
+import { data, db, output, root, transaction } from "./storage.ts";
+import { hash } from "./content.ts";
 import { host, parameters, poll, workerEnvironment } from "./h3.ts";
 import { clips, unique, type Episode, type SubmitOptions } from "./spec.ts";
 import { readReviews } from "./dialogue.ts";
 import { captions } from "./render.ts";
 import { layout, metadata } from "./timeline.ts";
 
-db.exec(
-  "create table if not exists shots (key text primary key, spec text, file text, state text, remote text, remoteState text, checkedAt integer, progress real default 0, error text, attempts integer default 0, due integer default 0);" +
-    "create table if not exists jobs (id integer primary key, signature text unique, plan text, keys text, state text, error text, detail text, created text default current_timestamp)",
-);
 export type Task = {
   remoteState: string | null;
   checkedAt: number | null;
@@ -140,17 +138,6 @@ function validate(plan: Episode) {
   }
 }
 
-function transaction<T>(fn: () => T) {
-  db.exec("begin immediate");
-  try {
-    const result = fn();
-    db.exec("commit");
-    return result;
-  } catch (error) {
-    db.exec("rollback");
-    throw error;
-  }
-}
 export async function enqueue(plan: Episode, options: SubmitOptions = {}) {
   validate(plan);
   const files = new Map<string, string>();

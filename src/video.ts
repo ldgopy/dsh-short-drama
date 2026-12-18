@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import { BlockList, isIP } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { Action, Request, Script } from "./contract.ts";
+import { hash } from "./content.ts";
 import { home } from "./resources.ts";
 
 export type VideoContext = {
@@ -32,7 +32,7 @@ local.addSubnet("100.64.0.0", 10);
 local.addAddress("::1", "ipv6");
 local.addSubnet("fc00::", 7, "ipv6");
 
-function videoModels(ctx: VideoContext, backend: Script["backend"]) {
+function videoModels(ctx: VideoContext, backend?: Script["backend"]) {
   const settings = new Map(ctx.settings.describe({ redactSecrets: true }).map(({ ns, value }) => [ns, value]));
   const choices = [];
   for (const { provider, settingsNs, settingsPath } of ctx.llm.listConfigurableProviders()) {
@@ -50,19 +50,23 @@ function videoModels(ctx: VideoContext, backend: Script["backend"]) {
     if (!url || url.username || url.password || url.href.includes("?") || url.href.includes("#")) continue;
     const address = url.hostname.replace(/^\[|\]$/g, "");
     const internal = address === "localhost" || local.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
-    if (backend !== (internal ? "local" : "cloud")) continue;
+    if (backend && backend !== (internal ? "local" : "cloud")) continue;
     if (url.protocol !== "https:" && (url.protocol !== "http:" || !internal)) continue;
     const host = url.href.replace(/\/+$/, "").replace(/\/v1(\/videos)?$/, "");
     for (const { id: model } of h3) {
       // 沿用旧版实例标识，提供商名称、密钥和地址末尾的 /v1 不影响任务目录。
-      const key = createHash("sha256").update(JSON.stringify([backend === "cloud", host, model])).digest("hex").slice(0, 16);
+      const key = hash([!internal, host, model]).slice(0, 16);
       choices.push({ provider, model, host, apiKeyEnv, instance: "drama" + key });
     }
   }
   return choices;
 }
 
-// ACT: 计划号不含目录信息。逐个只读查询本机服务库的主键，兼容旧计划，无需另建索引。
+export function hasVideoModel(ctx: VideoContext) {
+  return videoModels(ctx).length > 0;
+}
+
+// 计划号不含目录信息。逐个只读查询本机服务库的主键，兼容旧计划，无需另建索引。
 async function findPlan(ctx: VideoContext, id: string) {
   const root = join(home, "data");
   const entries = await ctx.fs.lstat(root) ? await ctx.fs.listDir(await ctx.fs.resolve(root)) : [];

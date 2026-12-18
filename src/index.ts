@@ -1,15 +1,12 @@
-import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { invoke, type Handle } from "./bridge.ts";
 import { z } from "zod";
 import { actions, descriptions, type Action } from "./contract.ts";
-import { resolveVideo, type Video, type VideoContext } from "./video.ts";
+import { hasVideoModel, resolveVideo, type VideoContext } from "./video.ts";
 
 export const name = "shortDrama";
 export const inject = ["tools", "jobs", "llm", "settings", "credentials", "fs"];
-const runner = fileURLToPath(new URL("./runner.js", import.meta.url));
 
 type Execution = { agent?: { id: string }; signal: AbortSignal; callId: string; rootCallId: string };
-type Handle = { append(text: string): void; updateProgress(text: string): void };
 type Result = { status: "completed" | "failed" | "killed"; detail?: string; result?: string };
 type Context = VideoContext & {
   tools: { register(definition: {
@@ -27,33 +24,6 @@ type Context = VideoContext & {
     run(handle: Handle): { cancel(): void; done: Promise<Result> };
   }): string };
 };
-
-function invoke(action: Action, input: object, video: Video, signal: AbortSignal, job?: Handle) {
-  signal.throwIfAborted();
-  const child = spawn(process.env.DRAMA_NODE || "node", ["--disable-warning=ExperimentalWarning", runner, action], {
-    cwd: fileURLToPath(new URL("../", import.meta.url)), windowsHide: true, stdio: "pipe", signal,
-  });
-  return new Promise<string>((resolve, reject) => {
-    let output = "";
-    let error = "";
-    child.once("error", (err) => { error = err.message; });
-    child.stdin.on("error", (err) => { error ||= err.message; });
-    child.stdout.setEncoding("utf8").on("data", (s: string) => { output += s; });
-    child.stderr.setEncoding("utf8").on("data", (s: string) => {
-      error = (error + s).slice(-1600);
-      if (job) {
-        job.updateProgress(s.trim().slice(-220));
-        job.append(s);
-      }
-    });
-    child.once("close", (code) => {
-      if (signal.aborted) return reject(signal.reason);
-      if (code !== 0 || !output.trim()) return reject(Error(error.trim() || "短剧制作进程未返回结果"));
-      resolve(output.trim());
-    });
-    child.stdin.end(JSON.stringify({ input, video }));
-  });
-}
 
 export function apply(ctx: Context) {
   for (const action of Object.keys(actions) as Action[]) {
@@ -74,8 +44,17 @@ export function apply(ctx: Context) {
       output: { schema: { type: "string" }, render: (_, text) => [{ type: "text", text }] },
       async execute(args, exec) {
         exec.signal.throwIfAborted();
-        if (action !== "dramaProduce") {
-          const input = actions[action].parse(args);
+        if (action === "dramaStatus") {
+          const { planId } = actions.dramaStatus.parse(args);
+          if (!planId) {
+            const report = await invoke(action, {}, undefined, exec.signal);
+            return JSON.stringify({ ...JSON.parse(report), h3Configured: hasVideoModel(ctx) });
+          }
+          const video = await resolveVideo(ctx, action, { planId });
+          return invoke(action, { planId }, video, exec.signal);
+        }
+        if (action === "dramaPlan") {
+          const input = actions.dramaPlan.parse(args);
           return invoke(action, input, await resolveVideo(ctx, action, input), exec.signal);
         }
         if (!exec.agent) throw Error("需要在 DeepSeek Harness 对话中启动制作");

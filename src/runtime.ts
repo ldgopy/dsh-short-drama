@@ -23,6 +23,19 @@ function executable(name: "ffmpeg" | "ffprobe", path?: string) {
 export const ffmpegPath = executable("ffmpeg", process.env.DRAMA_FFMPEG);
 export const ffprobePath = executable("ffprobe", process.env.DRAMA_FFPROBE);
 
+// 与实际质检一样，语音、视觉分进程加载，避免两套 ONNX 动态库互相干扰。
+export function requireNative() {
+  for (const modules of [["sherpa-onnx-node"], ["sharp", "onnxruntime-node"]]) {
+    try {
+      execFileSync(process.execPath, ["-e", "for (const name of process.argv.slice(1)) require(name)", ...modules], {
+        cwd: join(import.meta.dirname, ".."), windowsHide: true, timeout: 30000, stdio: "pipe",
+      });
+    } catch {
+      throw Error("无法加载 " + modules.join("、") + "，请在当前电脑执行 npm ci --include=optional 和 npm run setup");
+    }
+  }
+}
+
 export function requireMedia() {
   const options = { windowsHide: true, timeout: 15000, encoding: "utf8" } as const;
   try {

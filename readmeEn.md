@@ -16,21 +16,29 @@
 Please install and enable dsh-short-drama in my current DeepSeek Harness profile.
 Repository https://github.com/ldgopy/dsh-short-drama
 
-Use plugin_manager with list_bundles first. If the plugin is installed, check
-whether it is enabled and avoid a duplicate installation.
+Use plugin_manager with list_bundles first, following nextOffset until you
+find dsh-short-drama or reach the last page. If installed, enable it with
+set_bundle if necessary and skip the install steps.
 For a fresh install, check for Node.js 24+ and npm. Clone the repository or
 extract its ZIP into a new, permanent folder under my home directory.
-In the folder containing package.json, run npm ci and then npm run setup.
+In the folder containing package.json, run npm ci --include=dev --include=optional
+and then npm run setup.
 Use the default lightweight mode only.
 If both commands succeed, use plugin_manager with install_bundle and set
 target to the absolute path of the plugin folder.
-Report the folder, activation status, and any restart or recovery steps.
+Check application and the installed, enabled and error fields in list_bundles.
+If active, call dramaStatus with {}. Report the folder, version, diagnostic
+results and any restart or recovery steps.
 Do not read or request API keys. Do not submit any video generation jobs.
 ```
 
 **2. Review the installation prompts.** The first setup needs internet access for dependencies, fonts, and about 326 MiB of lightweight resources. If Harness requests a restart, quit it completely and reopen it. Keep the plugin folder and its `node_modules` directory in place.
 
-**3. Verify in a new chat.** Ask “Which of `dramaPlan`, `dramaProduce`, and `dramaStatus` are available in this chat? Just list the tools. Do not generate video.” Once all three appear, [connect your H3 service](#connect-your-video-service) and [try two shots](#try-two-shots).
+**3. Verify in a new chat.** Find **Short Drama** (`dsh-short-drama`) in the plugin list, confirm it is enabled, and send this message in a new chat.
+
+> Check whether dramaPlan, dramaProduce and dramaStatus are available in this chat. Call dramaStatus once with {} and report version, localReady, h3Configured and issues. Do not generate video.
+
+A version in the reply confirms that the tool ran. `localReady: true` means FFmpeg, FFprobe, native speech and vision dependencies, lightweight models and the font passed the checks. If it is false, follow `issues` and check again. `h3Configured` indicates whether the settings contain a matching model. The check makes no request to the provider and cannot confirm connectivity or credits. A false value is expected before you [connect your H3 service](#connect-your-video-service). Once configured, [try two shots](#try-two-shots).
 
 > [!TIP]
 > **Installation and tool discovery use no video generation credits.** If your chat lacks terminal access or `plugin_manager`, follow the [manual installation steps](#manual-installation).
@@ -67,38 +75,35 @@ You decide the story, budget, and episodes in chat. The language model in Harnes
 | Video service | Local or cloud H3 endpoint supporting sound, image references, and voice references |
 | Local processing | CPU by default, about 326 MiB of lightweight resources. Python is required only for high quality. |
 
-Windows x64 has been tested. Optional FFmpeg packages are available for macOS arm64 and Linux x64. Those platforms have not been tested on hardware.
+The Desktop 0.3.0-rc.3 host was tested on Windows x64. Optional FFmpeg packages are also available for macOS arm64 and Linux x64. Desktop integration on those platforms remains unverified. For a CPU-only Linux install, run `export ONNXRUNTIME_NODE_INSTALL=skip` first to skip the extra CUDA download.
 
 ### 2. Build and link the plugin
 
 Clone this repository or choose **Code → Download ZIP** on GitHub and extract it. Save the source in a permanent location. Open a terminal in the directory containing `package.json` and run these commands in order.
 
 ```sh
-npm ci
+npm ci --include=dev --include=optional
 npm run setup
 ```
 
-Setup compiles the plugin, checks FFmpeg and FFprobe, then downloads and verifies the lightweight models and Chinese font. If a download stops, run `npm run setup` again to resume.
+Setup compiles the plugin, checks FFmpeg, FFprobe and native dependencies, then downloads and verifies the lightweight models and Chinese font. If a download stops, run `npm run setup` again to resume. To check tool activation before downloading models, use `npm run build` for the second step and run `npm run setup` before production.
 
-Open Harness Desktop at least once to initialize its profile. Quit it completely before running this command from the same directory in PowerShell or a macOS or Linux shell.
+**Open Desktop once to initialize its profile. Quit it completely, including the tray process.** Use the [CLI bundled with Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md) to manage its profile. On Windows, open PowerShell in the plugin folder and enter the full path to `resources/runtime/cli/bin/dsh.cmd` inside the installation when prompted.
+
+```powershell
+$cli = Read-Host "Enter the full path to Desktop's dsh.cmd"
+& $cli plugin --profile desktop add "$PWD" --offline
+& $cli plugin --profile desktop list
+```
+
+If the bundled `dsh` is on PATH, use the following commands directly. On macOS or Linux, you can also substitute the full path to Desktop's `runtime/cli/bin/dsh`.
 
 ```sh
 dsh plugin --profile desktop add "$PWD" --offline
+dsh plugin --profile desktop list
 ```
 
-<details>
-<summary>Windows cannot find the dsh command</summary>
-
-Locate `resources/runtime/cli/bin/dsh.cmd` in the Harness Desktop installation. In the plugin directory, run these lines in PowerShell.
-
-```powershell
-$cli = Read-Host "Enter the full path to dsh.cmd"
-& $cli plugin --profile desktop add "$PWD" --offline
-```
-
-</details>
-
-The profile links to the local folder. **Keep both the source directory and `node_modules`.** The `--offline` option applies only to the link step. For a different profile, replace `desktop` with its name.
+The list should show `dsh-short-drama` linked to your local folder. **Keep the folder, `lib` and `node_modules` in place.** Reopen Desktop and run the check in step 3 above. Use `--offline` only for the local add command. The GitHub repository excludes build output, so point the plugin manager at your compiled local folder.
 
 ## Connect your video service
 
@@ -253,7 +258,7 @@ GET /v1/videos/{id}/content
 <summary>How do I resume a download or fix missing Node.js or FFmpeg?</summary>
 
 - **Resources.** Run the same setup command again. The installer verifies downloads with SHA-256 and resumes incomplete files. For a mirror, set `DRAMA_MODEL_BASE` to an HTTPS URL supporting HTTP Range and preserve the relative paths in the [resource list](src/resources.ts).
-- **Node.js.** Ensure the desktop app can find Node.js 24 or later, or set `DRAMA_NODE` to the absolute executable path.
+- **Node.js.** Building requires Node.js 24+. At runtime the plugin uses Desktop's Node environment by default. If you set `DRAMA_NODE`, check that it points to a valid Node.js 24+ executable or remove it and restart Desktop.
 - **FFmpeg.** Keep npm optional dependencies enabled. Alternatively, install FFmpeg with libass and libx264 plus FFprobe. Add both to PATH or set `DRAMA_FFMPEG` and `DRAMA_FFPROBE` individually.
 
 </details>
@@ -272,7 +277,7 @@ If polling repeatedly returns HTTP 404, check the address, account, and provider
 
 Quit Harness, update the source in its original folder, run `npm ci` and the appropriate setup command, then restart. If you moved the folder, add the plugin again from its new location.
 
-To uninstall, remove the bundle by its installation name. User data and exported episodes remain on disk.
+Quit Desktop and use its bundled CLI to remove the plugin. On Windows you can run `& $cli plugin --profile desktop remove dsh-short-drama` in the previous PowerShell window. User data and exported episodes remain on disk.
 
 ```sh
 dsh plugin --profile desktop remove dsh-short-drama
@@ -282,12 +287,16 @@ dsh plugin --profile desktop remove dsh-short-drama
 
 ## Development and resources
 
-The [tool entry point](src/index.ts) and [script contract](src/contract.ts) define the three tools. The [production coordinator](src/production.ts) connects [shot planning and references](src/story.ts), the [job queue](src/jobs.ts), [local checks](src/review.ts), [take selection and editing](src/edit.ts), and [final rendering](src/render.ts).
+The [tool entry point](src/index.ts) registers the [tool contracts](src/contract.ts) and launches a [child process](src/bridge.ts) for [diagnostics](src/diagnostics.ts), [plans](src/plans.ts), [status](src/status.ts) or [production](src/production.ts). The [storage module](src/storage.ts) owns SQLite tables and transactions. Production connects the [job queue](src/jobs.ts), [local checks](src/review.ts), [take selection and editing](src/edit.ts), and [final rendering](src/render.ts).
 
 ```sh
 npm run typecheck
-npm run build
+npm test
+npm run test:desktop -- "full path to the Desktop executable"
+npm run test:desktop -- "full path to the Desktop executable" --render
 ```
+
+`npm test` runs without Desktop or downloaded models. The last two commands use an installed copy of Desktop (`DeepSeek Harness.exe` on Windows). They launch the bundled host in a temporary profile, test installation through the plugin manager, restart the host, run tools in a session and check that missing resources block production. Run `npm run setup` before using `--render`. It copies the lightweight resources, serves a test clip from a local mock H3 server and checks export, decoding and reuse. These tests leave your regular profile untouched and use no video credits.
 
 Third-party models and fonts download during setup. See the [resource list](src/resources.ts) for sources and checksums and the [lockfile](package-lock.json) for dependency versions. Review each project's terms before using or redistributing its assets.
 
