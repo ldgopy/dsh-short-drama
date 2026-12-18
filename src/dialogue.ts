@@ -1,0 +1,366 @@
+import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { data, hash, root, run, type Media } from "./media.ts";
+import type { analyzeFrames } from "./vision.ts";
+import { audioWindows, type layout } from "./timeline.ts";
+import type { Episode, Shot, Span } from "./spec.ts";
+
+export type WordTime = { text: string; start: number; end?: number };
+export type Segment = {
+  start: number;
+  end: number;
+  text: string;
+  words?: WordTime[];
+  similarities?: Record<string, number>;
+};
+export type Vision = Awaited<ReturnType<typeof analyzeFrames>>;
+export function framePath(file: string, shot: Shot) {
+  return join(
+    data,
+    "reviews",
+    "frames" + hash([file, shot.people, shot.props, shot.dialogue, shot.prompt, shot.quality, shot.faceRefs, shot.anchor, 3]) + ".json",
+  );
+}
+function cached<T>(path: string, file: string): T | undefined {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  if (stat && stat.mtimeMs >= statSync(file).mtimeMs) return JSON.parse(readFileSync(path, "utf8"));
+}
+export function cachedVision(file: string, shot: Shot) {
+  return cached<Vision>(framePath(file, shot), file);
+}
+export function transcriptPath(file: string, shot: Shot) {
+  return join(data, "reviews", "asr" + hash([file, shot.quality, shot.speakers, "wordsCampPlus1"]) + ".json");
+}
+export function cachedSpeech(file: string, shot: Shot): Segment[] | undefined {
+  return cached<Segment[]>(transcriptPath(file, shot), file);
+}
+
+export function normalize(value: string) {
+  return value
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+// 逐字编辑距离。片段匹配保留原文起止位置，重复台词只向后查找。
+function align(words: string, source: string, partial = true) {
+  const n = words.length,
+    m = source.length;
+  if (!n || !m) return { score: !partial && !n && !m ? 1 : 0, start: 0, end: 0 };
+  const index = source.indexOf(words);
+  if (partial && index !== -1) return { score: 1, start: index, end: index + n };
+  const row = new Int32Array(m + 1);
+  const from = new Int32Array(m + 1);
+  for (let j = 0; j <= m; j++)
+    if (partial) from[j] = j;
+    else row[j] = j;
+  for (let i = 0; i < n; i++) {
+    let diagonal = row[0],
+      origin = from[0];
+    row[0] = i + 1;
+    for (let j = 1; j <= m; j++) {
+      const replace = diagonal + Number(words[i] !== source[j - 1]);
+      diagonal = row[j];
+      const previous = from[j];
+      const cost = Math.min(replace, diagonal + 1, row[j - 1] + 1);
+      from[j] = cost === replace ? origin : cost === diagonal + 1 ? previous : from[j - 1];
+      row[j] = cost;
+      origin = previous;
+    }
+  }
+  let end = m;
+  if (partial) {
+    end = 0;
+    for (let j = 1; j <= m; j++) {
+      if (row[j] < row[end] || (row[j] === row[end] && Math.abs(j - from[j] - n) < Math.abs(end - from[end] - n)))
+        end = j;
+    }
+  }
+  return { score: +(1 - row[end] / (partial ? n : Math.max(n, m))).toFixed(3), start: from[end], end };
+}
+
+export function compare(shot: Shot, segments: Segment[]) {
+  const expected = shot.dialogue ?? [...shot.prompt.matchAll(/[“"]([^”"]+)[”"]/g)].map((m) => m[1]);
+  const provided = !!shot.dialogue || expected.length > 0;
+  const raw = expected
+    .join("")
+    .normalize("NFKC")
+    .replace(/[^\p{L}\p{N}]/gu, "");
+  const script = raw.toLowerCase();
+  // 普通话第三人称代词同音。仅对齐时合并，字幕取剧本原字，质检分数保留逐字差异。
+  const spoken = script.replace(/[她它]/g, "他");
+  const short = expected.map(normalize).filter((line) => line.length && line.length <= 2);
+  const unmatched: string[] = [];
+  const directions = normalize(shot.prompt.replace(/[“"][^”"]+[”"]/g, ""));
+  const transcript = normalize(segments.map((s) => s.text).join(""));
+  const autoMute: Span[] = [];
+  let cursor = 0,
+    covered = 0;
+  const matches = segments.map(({ start, end, text, words: times, similarities }) => {
+    const words = normalize(text);
+    const sound = words.replace(/[她它]/g, "他");
+    const hit = align(sound, spoken.slice(cursor));
+    const dialogueScore = cursor && hit.score < 1 ? Math.max(hit.score, align(sound, spoken).score) : hit.score;
+    const promptScore = align(words, directions).score;
+    const matched = hit.score >= 0.8 && (words.length > 2 || (hit.score === 1 && hit.start === 0));
+    const caption = matched ? raw.slice(cursor + hit.start, cursor + hit.end) : undefined;
+    const position = cursor + hit.start;
+    if (matched) {
+      if (hit.start) unmatched.push(raw.slice(cursor, cursor + hit.start));
+      cursor += hit.end;
+      covered += hit.end - hit.start;
+    }
+    const containsDirection = Array.from(words).some(
+      (_, i) => i >= 4 && directions.includes(words.slice(i - 4, i + 1)),
+    );
+    const suspected = words.length >= 3 && (promptScore >= 0.72 || containsDirection) && dialogueScore < 0.6;
+    const shared =
+      Array.from(sound).some((_, i) => i >= 2 && spoken.includes(sound.slice(i - 2, i + 1))) ||
+      short.some((line) => words.startsWith(line) || words.endsWith(line));
+    // 仅自动静音整段高度命中舞台指示的语句。含混的错读只标记。
+    if (provided && suspected && words.length >= 4 && promptScore >= 0.87 && dialogueScore <= 0.32 && !shared)
+      autoMute.push([start, end]);
+    // 用剧本中的位置判断说话人。跨角色的连读不能当作任一人的声纹。
+    let offset = 0;
+    const names = new Set<string>();
+    for (const [i, line] of expected.entries()) {
+      const finish = offset + normalize(line).length;
+      if (caption && shot.speakers[i] && position < finish && position + caption.length > offset)
+        names.add(shot.speakers[i].who);
+      offset = finish;
+    }
+    const speaker = names.size === 1 ? [...names][0] : undefined;
+    const reference = shot.speakers.find((entry) => entry.who === speaker);
+    const scores = reference?.voices.map((id) => similarities?.[id]).filter((s) => s != null) ?? [];
+    const voiceScore = scores.length ? Math.max(...scores) : undefined;
+    const other = shot.speakers.filter((s) => s.who !== speaker).flatMap((s) => s.voices.map((id) => similarities?.[id] ?? -1));
+    const otherScore = Math.max(-1, ...other);
+    const voiceMismatch = voiceScore != null && (voiceScore < 0.28 || (otherScore > 0.5 && otherScore - voiceScore > 0.15));
+    const intended = caption && normalize(caption).replace(/[她它]/g, "他");
+    const mismatchAt = intended && intended !== sound
+      ? (times?.find((_, i) => sound[i] !== intended[i]) ?? times?.at(-1))?.start : undefined;
+    return { start, end, text, words: times, similarities, speaker, voiceScore, voiceMismatch, mismatchAt,
+      dialogueScore, promptScore, suspected, caption, shared };
+  });
+  if (cursor < raw.length) unmatched.push(raw.slice(cursor));
+  const coverage = script.length ? covered / script.length : 0;
+  const speech = matches.map(({ shared, ...m }) => {
+    const extra =
+      provided &&
+      !m.caption &&
+      m.dialogueScore <= 0.32 &&
+      (coverage >= 0.8 || !script) &&
+      normalize(m.text).length >= 3;
+    // VAD 可能把提示词和正式台词分在同一段，不能整段剪掉。
+    const mixed = shared && (extra || m.suspected);
+    return { ...m, extra: extra && !mixed, mixed };
+  });
+  const lines = expected.map((line) => ({ line, score: align(normalize(line), transcript).score }));
+  const score = provided ? align(script, transcript, false).score : null;
+  return {
+    speech,
+    lines,
+    unmatched,
+    score,
+    autoMute,
+    flags: [
+      ...(!provided ? ["未提供预期台词"] : []),
+      ...(score != null && (score < 0.87 || lines.some((l) => l.score < 0.8)) ? ["台词有差异"] : []),
+      ...(script && !speech.length ? ["未识别到预期台词，请试听"] : []),
+      ...(speech.some((s) => s.suspected) ? ["疑似读出提示词"] : []),
+      ...(speech.some((s) => s.mixed) ? ["提示词或杂音与台词可能混读"] : []),
+      ...(speech.some((s) => s.voiceMismatch) ? ["疑似音色漂移"] : []),
+      ...(speech.some((s) => s.extra) ? ["存在剧本外语音"] : []),
+    ],
+  };
+}
+export type DialogueReport = ReturnType<typeof compare>;
+export type Report = DialogueReport & {
+  id: string;
+  frames: Vision["frames"];
+};
+
+type TextLine = Vision["frames"][number]["text"][number];
+
+export function captionPolicy(frames: Vision["frames"], speech: DialogueReport["speech"], info: Media) {
+  const embedded = new Set<DialogueReport["speech"][number]>();
+  const matched = new Set<TextLine>();
+  const visible = frames.flatMap(({ at, text }) => text
+    .filter((line) => line.confidence >= 0.75 && Math.abs(line.center - 0.5) <= 0.2)
+    .map((line) => ({ at, line, words: normalize(line.text) })));
+  for (const [i, s] of speech.entries()) {
+    if (!s.caption) continue;
+    const expected = normalize(s.caption);
+    const near = visible.filter(({ at }) => at >= s.start - 0.35 && at <= s.end + 0.35);
+    for (const { words, line } of near) {
+      if (words !== expected) continue;
+      embedded.add(s);
+      matched.add(line);
+    }
+    // 同一句可能分屏显示。只接受按时间拼回完整原文的片段。
+    const parts = near.filter(({ at, words }) => at >= s.start && at <= s.end && words && expected.includes(words));
+    const distinct = parts.filter(({ words }, j) => words !== parts[j - 1]?.words);
+    if (distinct.length > 1 && distinct.map((p) => p.words).join("") === expected) {
+      embedded.add(s);
+      for (const part of parts) matched.add(part.line);
+    }
+    // 同一条字幕跨两个语音段时，两段都要有抽帧佐证。
+    const next = speech[i + 1];
+    if (!next?.caption || next.start - s.end > 0.5 || s.speaker !== next.speaker) continue;
+    const combined = expected + normalize(next.caption);
+    const shared = visible.filter(({ at, words }) => words === combined && at >= s.start - 0.35 && at <= next.end + 0.35);
+    if (shared.some(({ at }) => at >= s.start && at <= s.end) &&
+        shared.some(({ at }) => at >= next.start && at <= next.end)) {
+      embedded.add(s);
+      embedded.add(next);
+      for (const item of shared) matched.add(item.line);
+    }
+  }
+  const candidates = new Set<number>();
+  let top = 1;
+  for (const frame of frames) {
+    for (const line of frame.text) {
+      if (matched.has(line)) continue;
+      if (!(line.topRatio >= 0.62 && Math.abs(line.center - 0.5) <= 0.17)) continue;
+      if (!speech.some((s) => frame.at >= s.start - 0.35 && frame.at <= s.end + 0.35)) continue;
+      candidates.add(frame.at);
+      top = Math.min(top, line.topRatio);
+    }
+  }
+  // ACT: 至少两帧提示字幕冲突才考虑裁切。按实际面积设限，避免等比缩放吞掉两侧构图。
+  const conflict = candidates.size >= 2;
+  const h = Math.floor((top - 0.015) * info.height / 2) * 2;
+  const w = Math.floor(h * info.width / info.height / 2) * 2;
+  const crop = conflict && !embedded.size && w * h >= info.width * info.height * 0.85
+    ? [Math.floor((info.width - w) / 4) * 2, 0, w, h] : undefined;
+  return { embedded, matched, conflict, crop };
+}
+
+export function readReviews(dir: string): Report[] | undefined {
+  const path = join(dir, "review.json");
+  if (existsSync(path)) return JSON.parse(readFileSync(path, "utf8"));
+}
+
+// 原片 OCR 不能直接当成成片问题。仅核对入剪的抽帧，明确在裁切框下方的文字不再报警。
+export function reviewVisuals(
+  plan: Episode,
+  timing: ReturnType<typeof layout>,
+  files: Map<string, string>,
+  media: Map<string, Media>,
+) {
+  const shots = new Map(plan.shots.map((s) => [s.id, s]));
+  const saved = new Map<string, Vision | undefined>();
+  const matched = new Map<string, Set<TextLine>>();
+  const issues = [];
+  const unchecked = [];
+  let cropped = 0, preserved = 0;
+  for (const [i, c] of timing.timeline.entries()) {
+    const file = files.get(c.shot);
+    const shot = shots.get(c.shot)!;
+    if (!saved.has(c.shot)) saved.set(c.shot, file ? cachedVision(file, shot) : undefined);
+    const all = saved.get(c.shot)?.frames;
+    if (file && all && !matched.has(c.shot)) {
+      const { speech } = compare(shot, cachedSpeech(file, shot) ?? []);
+      matched.set(c.shot, captionPolicy(all, speech, media.get(c.shot)!).matched);
+    }
+    const frames = all?.filter((f) => f.at >= c.start && f.at < c.end!);
+    if (!frames?.length) {
+      unchecked.push(i + 1);
+      continue;
+    }
+    const bottom = c.crop ? (c.crop[1] + c.crop[3]) / media.get(c.shot)!.height : 1;
+    const { at } = timing.segments[i];
+    const position = (sourceAt: number) => ({
+      index: i + 1,
+      shot: c.shot,
+      sourceAt,
+      at: at === null ? null : +(at + sourceAt - c.start).toFixed(3),
+    });
+    for (const frame of frames) {
+      for (const line of frame.text) {
+        if (line.topRatio !== undefined && line.topRatio >= bottom) cropped++;
+        else if (!c.audioShot && matched.get(c.shot)?.has(line)) preserved++;
+        else issues.push({ ...position(frame.at), reason: line.reason, text: line.text });
+      }
+    }
+    if (shot.people.length !== 1) continue;
+    const person = shot.people[0];
+    const weak = frames.filter((f) => (f.characters?.[person] ?? 1) < 0.22);
+    if (weak.length >= 3 && weak.length > frames.length / 2)
+      issues.push({ ...position(weak[0].at), person, reason: "入剪区间的原片抽帧角色相似度低" });
+  }
+  return { issues: issues.slice(0, 40), truncated: issues.length > 40, cropped, preserved, unchecked };
+}
+
+// 按真实音源计算风险。removeAudio 会挪动后半段，mute 则保留时间。
+export function reviewCuts(
+  plan: Episode,
+  timing: ReturnType<typeof layout>,
+  files: Map<string, string>,
+  media: Map<string, Media>,
+) {
+  const issues = [];
+  const unchecked = new Set<string>();
+  const reports = new Map<string, DialogueReport | undefined>();
+  for (const [i, c] of timing.timeline.entries()) {
+    const id = c.audioShot ?? c.shot;
+    const { frames, at } = timing.segments[i];
+    if (!c.volume || media.get(id)?.audio === false) continue;
+    if (!reports.has(id)) {
+      const file = files.get(id);
+      const shot = plan.shots.find((s) => s.id === id)!;
+      const speech = file ? cachedSpeech(file, shot) : undefined;
+      reports.set(id, speech ? compare(shot, speech) : undefined);
+    }
+    const report = reports.get(id);
+    if (!report || report.score == null || frames === null) {
+      unchecked.add(id);
+      continue;
+    }
+    const windows = audioWindows(c, frames, media.get(id), plan.mode === "repair" ? report.autoMute : []);
+    for (const s of report.speech) {
+      if (!s.extra && !s.suspected && !s.mixed) continue;
+      for (const { from, to, offset } of windows) {
+        const x = Math.max(from, s.start);
+        const y = Math.min(to, s.end);
+        if (y - x < 0.01) continue;
+        issues.push({
+          index: i + 1,
+          shot: id,
+          sourceStart: +x.toFixed(3),
+          sourceEnd: +y.toFixed(3),
+          at: at === null ? null : +(at + offset + x).toFixed(3),
+          duration: +(y - x).toFixed(3),
+          text: s.text,
+          reason: s.mixed ? "疑似混读，需核对保留部分" : s.suspected ? "疑似读出提示词" : "剧本外语音",
+        });
+      }
+    }
+  }
+  return { issues, unchecked: [...unchecked] };
+}
+
+// 只对可疑时间段复听实际混音。保留原始判断，识别为空、短词或近似匹配都不能消除提示。
+export async function recheckSpeech(file: string, plan: Episode, check: ReturnType<typeof reviewCuts>) {
+  const selected = check.issues.filter((s) => s.at !== null && s.duration >= 0.15 && s.duration <= 15).slice(0, 12);
+  if (!selected.length) return check;
+  const ranges = selected.map((s) => [s.at, s.duration]);
+  const raw = await run(
+    process.execPath,
+    [join(import.meta.dirname, "speech.js"), "cuts", file, JSON.stringify(ranges)],
+    root,
+    300000,
+  );
+  const lines: string[] = JSON.parse(raw.toString());
+  const rechecked = selected.map((s, i) => {
+    const shot = plan.shots.find((v) => v.id === s.shot)!;
+    const words = normalize(lines[i]);
+    const confirmed = words.length >= 3 && !!shot.dialogue?.some((line) => normalize(line) === words);
+    return { ...s, heard: lines[i], confirmed };
+  });
+  return {
+    ...check,
+    issues: check.issues.filter((s) => !rechecked[selected.indexOf(s)]?.confirmed),
+    rechecked,
+  };
+}

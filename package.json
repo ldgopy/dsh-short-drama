@@ -1,0 +1,40 @@
+{
+  "name": "dsh-short-drama",
+  "version": "0.3.2",
+  "description": "在 DeepSeek Harness 里用一个视频模型制作连续短剧，跨镜复用人像与音色，本地质检、剪辑并逐集导出。",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "engines": {
+    "node": ">=24",
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.yml"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "setup": "npm run build && node --disable-warning=ExperimentalWarning lib/setup.js"
+  },
+  "dependencies": {
+    "onnxruntime-common": "1.20.1",
+    "onnxruntime-node": "1.20.1",
+    "pinyin-pro": "3.29.5",
+    "sharp": "0.34.5",
+    "sherpa-onnx-node": "2.0.4",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "optionalDependencies": {
+    "@cherrystudio/ffmpeg-darwin-arm64": "8.1.3-2",
+    "@cherrystudio/ffmpeg-linux-x64": "8.1.3-2",
+    "@cherrystudio/ffmpeg-win32-x64": "8.1.3-2"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}
