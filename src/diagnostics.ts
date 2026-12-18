@@ -17,6 +17,7 @@ export async function diagnose() {
   for (const item of selectedResources("light")) {
     if (!await verified(resourcePath(item.name), item).catch(() => false)) missing.push(item.name);
   }
-  if (missing.length) issues.push("轻量资源缺失或损坏，请在插件目录执行 npm run setup");
-  return { version, node: process.versions.node, localReady: !issues.length, missing, issues, submitted: false };
+  const runtimeReady = issues.length === 0;
+  if (missing.length) issues.push("首次制作会自动下载或修复轻量资源，也可以调用 dramaSetup({}) 提前准备");
+  return { version, node: process.versions.node, runtimeReady, localReady: !issues.length, missing, issues, submitted: false };
 }

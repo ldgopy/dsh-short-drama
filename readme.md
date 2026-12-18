@@ -8,36 +8,25 @@
 
 </div>
 
-## 让 DeepSeek Harness 自动安装
+## 快速安装
 
-**1. 打开 DeepSeek Harness Desktop，新建对话，复制下面整段发送。** 选择能使用终端和插件管理工具的语言模型。
+打开 DeepSeek Harness Desktop 的**插件**页面，在安装框输入包名并确认安装。
 
 ```text
-请帮我在当前 DeepSeek Harness 配置中安装并启用 dsh-short-drama。
-仓库 https://github.com/ldgopy/dsh-short-drama
-
-先用 plugin_manager 的 list_bundles 查找 dsh-short-drama，若有 nextOffset 继续翻页。
-若已安装就检查启用状态，按需用 set_bundle 启用，不重复安装。
-首次安装请检查 Node.js 24+ 和 npm，把仓库克隆或下载解压到用户目录下可长期保留的新文件夹。
-进入含 package.json 的插件目录，依次执行 npm ci --include=dev --include=optional 和 npm run setup，只安装默认轻量版。
-两条命令都成功后，用 plugin_manager 的 install_bundle 安装，target 填插件目录的绝对路径。
-检查 application 和 list_bundles 中的 installed、enabled、error。若已生效，调用 dramaStatus，参数为 {}。
-请报告安装目录、版本和自检结果。如需重启或有步骤失败，请说明下一步。
-只安装插件，不读取或索要 API 密钥，不提交视频生成任务。
+dsh-short-drama@latest
 ```
 
-**2. 按提示确认安装。** 首次需要联网下载依赖、字体和约 326 MiB 的轻量资源。若 Harness 提示需要重启，完全退出后重新打开。请保留插件目录和其中的 `node_modules`。
+也可以把下面这句话发给能使用插件管理器的 Harness 助手。
 
-**3. 在新对话里验证。** 在插件列表找到“短剧制作”（`dsh-short-drama`）并确认已启用。新建对话，发送下面这段话。
+> 请用 plugin_manager 在当前配置中安装并启用 npm 包 dsh-short-drama@latest。已安装时请检查是否启用。生效后用空参数调用 dramaStatus，报告版本和运行环境，不提交视频任务。
 
-> 请检查当前会话能否使用 dramaPlan、dramaProduce 和 dramaStatus。实际调用一次 dramaStatus，参数为 {}，返回版本、localReady、h3Configured 和 issues。不要调用生成工具。
+如果提示重启，请完全退出后重新打开。在新对话中让助手调用 `dramaStatus({})`。能返回版本号，且 `runtimeReady` 为 `true`，说明插件已加载，FFmpeg 和本地处理依赖可用。
 
-能返回版本说明工具已执行。`localReady: true` 表示 FFmpeg、FFprobe、语音和视觉依赖、轻量模型及字体通过检查。若为 `false`，按 `issues` 修复后再自检。`h3Configured` 只表示在设置里找到了匹配的模型，不测试服务连通性或额度。未配置时返回 `false` 属于正常情况，按[连接视频服务](#连接视频服务)配置后再[试拍两镜](#试拍两镜)。
+- 首次制作会自动准备约 326 MiB 的轻量模型和字体。准备前 `localReady` 为 `false` 属正常现象。也可以说「请调用 dramaSetup 提前准备轻量资源」，等任务完成后再次自检。
+- `h3Configured` 只表示设置中有匹配的模型。请按[连接视频服务](#连接视频服务)配置 H3 后再[试拍两镜](#试拍两镜)。
+- 安装、自检和准备资源都不消耗视频额度。插件运行在 Harness 管理的目录内，无需另装编译工具。
 
-> [!TIP]
-> **安装和检查工具不会消耗视频生成额度。** 如果当前对话无法使用终端或 `plugin_manager`，请使用[手动安装](#手动安装)。
-
-[手动安装](#手动安装) · [控制费用](#控制费用) · [连续制作](#连续制作) · [质检模式](#质检模式) · [常见问题](#常见问题)
+[命令行安装](#命令行安装) · [控制费用](#控制费用) · [连续制作](#连续制作) · [质检模式](#质检模式) · [常见问题](#常见问题)
 
 ## 从剧本到成片
 
@@ -58,48 +47,29 @@
 > [!IMPORTANT]
 > 当前适配 **MiniMax H3 兼容服务**。请自备能调用工具的语言模型和一个可访问的视频服务。安装包不含视频模型、账号或生成额度。首次使用建议先保存分镜，确认调用上限后再开拍。
 
-<a id="快速安装"></a>
+## 命令行安装
 
-## 手动安装
+支持 DeepSeek Harness `>=0.3.0-rc.2 <0.4.0` 和 Node.js 24+。Desktop 自带运行环境。Windows x64、macOS arm64 和 Linux x64 提供 FFmpeg 可选依赖。
 
-### 1. 准备环境
-
-| 环境 | 要求 |
-| --- | --- |
-| DeepSeek Harness | 兼容范围 `>=0.3.0-rc.2 <0.4.0`，下文以 `desktop` 配置为例 |
-| Node.js 和 npm | Node.js 24 或更高版本 |
-| 视频服务 | 支持有声生成和图像、音频参考的 H3 服务，本地或云端均可 |
-| 本地质检 | 默认使用 CPU，轻量资源约 326 MiB。仅高质量模式需要另装 Python |
-
-已在 Windows x64 的 Desktop 0.3.0-rc.3 宿主验证。macOS arm64 和 Linux x64 也提供 FFmpeg 可选依赖，尚未验证这两个平台的 Desktop。Linux 只使用 CPU 时，可在安装前执行 `export ONNXRUNTIME_NODE_INSTALL=skip`，跳过额外的 CUDA 下载。
-
-### 2. 安装插件
-
-从 GitHub 选择 **Code → Download ZIP** 并解压，或克隆本仓库。把源码放到准备长期保留的目录，在含有 `package.json` 的目录里打开终端，执行以下命令。
-
-```sh
-npm ci --include=dev --include=optional
-npm run setup
-```
-
-安装程序会编译插件、检查 FFmpeg、FFprobe 和本机原生依赖，下载并校验轻量模型与中文字体。首次安装需要联网。下载中断时，重跑 `npm run setup` 即可续传。只想先验证工具加载时，第二步可改用 `npm run build`，制作前再补跑 `npm run setup`。
-
-**先打开一次 Desktop 初始化配置，再完全退出，包括托盘进程。** 管理 `desktop` 配置要使用 [Desktop 自带的命令行](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md)。Windows 在插件目录打开 PowerShell，按提示输入安装目录中 `resources/runtime/cli/bin/dsh.cmd` 的完整路径。
+**Desktop** 首次启动后完全退出应用，包括托盘进程。用 [Desktop 自带的命令行](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md)安装同一个 npm 包。Windows 在安装目录的 `resources/runtime/cli/bin` 下打开 PowerShell。
 
 ```powershell
-$cli = Read-Host "请输入 Desktop 自带 dsh.cmd 的完整路径"
-& $cli plugin --profile desktop add "$PWD" --offline
-& $cli plugin --profile desktop list
+.\dsh.cmd plugin --profile desktop add dsh-short-drama@latest
 ```
 
-如果 Desktop 自带的 `dsh` 已在 PATH 中，可直接执行以下命令。macOS 和 Linux 也可用安装目录下 `runtime/cli/bin/dsh` 的完整路径替换命令名。
+macOS 或 Linux 使用安装目录中 `runtime/cli/bin` 下的命令。
 
 ```sh
-dsh plugin --profile desktop add "$PWD" --offline
-dsh plugin --profile desktop list
+./dsh plugin --profile desktop add dsh-short-drama@latest
 ```
 
-列表应包含指向插件目录的 `dsh-short-drama` 链接。**请保留源码目录、`lib` 和 `node_modules`**，重新打开 Desktop，按上方第 3 步自检。`--offline` 只用于添加本地插件。直接把 GitHub 地址交给插件管理器会缺少构建产物，请使用已编译的本地目录。
+**Web** 在 DeepSeek Harness 项目根目录执行以下命令。Web 和 Desktop 使用独立的插件配置。
+
+```sh
+pnpm dsh plugin --profile web add dsh-short-drama@latest
+```
+
+重新打开对应的 Harness，在插件列表中确认「短剧制作」已启用。若已安装旧版本地链接，先从插件页移除旧项，再按包名安装。原有计划、模型和成片都保存在用户数据目录中。
 
 ## 连接视频服务
 
@@ -204,13 +174,11 @@ flowchart TD
 <details>
 <summary>安装高质量模式</summary>
 
-先安装 64 位 Python，建议 3.12。Windows 默认使用 `python`，其他系统默认使用 `python3`。也可以用 `DRAMA_PYTHON` 指定解释器。进入插件目录执行以下命令。
+先安装 64 位 Python，建议 3.12。Windows 默认使用 `python`，其他系统默认使用 `python3`。也可以用 `DRAMA_PYTHON` 指定解释器。在 Harness 对话中发送下面这句话。
 
-```sh
-npm run setup -- --high
-```
+> 请调用 dramaSetup，参数为 `{"quality":"high"}`，等待任务完成并报告结果。不要生成视频。
 
-该命令会一并准备轻量资源。两档资源合计约 3.84 GiB，另需为 Python 虚拟环境、PyTorch 和缓存预留空间。首次安装会通过 pip 联网，环境保存在用户数据目录下的 `qwenEnv`。缺少增强资源时，插件会在提交视频任务前提示安装。
+准备过程包含轻量资源。两档资源合计约 3.84 GiB，另需为 Python 虚拟环境、PyTorch 和缓存预留空间。首次安装会通过 pip 联网，环境保存在用户数据目录下的 `qwenEnv`。缺少增强资源时，插件会在提交视频任务前提示安装。
 
 </details>
 
@@ -229,7 +197,7 @@ npm run setup -- --high
 
 ### 数据与隐私
 
-默认数据目录为用户主目录下的 `.dshShortDrama`。成片在 `output/`，任务库、原片和参考素材在 `data/`。如需换盘，请在运行安装命令和启动 Harness 时将 `DRAMA_HOME` 设为同一个绝对路径。
+默认数据目录为用户主目录下的 `.dshShortDrama`。成片在 `output/`，任务库、原片和参考素材在 `data/`。如需换盘，请在启动 Harness 前将 `DRAMA_HOME` 设为目标目录的绝对路径。
 
 语言模型处理对话和剧本，选定的视频服务会收到生成提示、参考图及音色片段。语音识别、画面检查和剪辑在本机运行。请使用有权处理的素材，分享日志或报告前先检查其中的剧本、路径和个人信息。
 
@@ -253,8 +221,8 @@ GET /v1/videos/{id}/content
 <details>
 <summary>下载中断，或启动时找不到 Node 和 FFmpeg</summary>
 
-- **资源下载**　重跑对应模式的安装命令。安装程序会按 SHA-256 校验已下载文件并续传。使用镜像时，将 `DRAMA_MODEL_BASE` 指向支持 HTTP Range 的 HTTPS 地址，按[资源清单](src/resources.ts)保留相对路径。
-- **Node.js**　安装编译时需要 Node.js 24+。运行时默认沿用 Desktop 宿主的 Node 环境。若之前设置过 `DRAMA_NODE`，请检查其是否指向有效的 Node.js 24+ 可执行文件，或移除该变量并重启 Desktop。
+- **资源下载**　重新调用 `dramaSetup`，指定对应的模式。安装程序会按 SHA-256 校验已下载文件并续传。使用镜像时，将 `DRAMA_MODEL_BASE` 指向支持 HTTP Range 的 HTTPS 地址，按[资源清单](src/resources.ts)保留相对路径。
+- **Node.js**　运行时默认沿用 Desktop 宿主的 Node 环境。若之前设置过 `DRAMA_NODE`，请检查其是否指向有效的 Node.js 24+ 可执行文件，或移除该变量并重启 Desktop。
 - **FFmpeg**　请保留 npm 可选依赖。也可以安装支持 libass 和 libx264 的 FFmpeg 及 FFprobe，加入 PATH 或分别设置 `DRAMA_FFMPEG`、`DRAMA_FFPROBE`。
 
 </details>
@@ -271,13 +239,7 @@ GET /v1/videos/{id}/content
 <details>
 <summary>怎样更新或卸载插件？</summary>
 
-退出 Harness，在原目录更新源码，执行 `npm ci` 和对应模式的安装命令，再重启。若移动过源码目录，请在新位置重新添加插件。
-
-退出 Desktop 后用自带命令行卸载。Windows 可在之前的 PowerShell 窗口执行 `& $cli plugin --profile desktop remove dsh-short-drama`。卸载后用户数据和成片仍会保留。
-
-```sh
-dsh plugin --profile desktop remove dsh-short-drama
-```
+在「插件 → 已安装」里打开「短剧制作」检查更新或卸载。用命令行卸载时，完全退出 Desktop，再用自带的命令行执行 `dsh plugin --profile desktop remove dsh-short-drama`。卸载不会删除用户数据和成片。
 
 </details>
 
@@ -288,13 +250,16 @@ dsh plugin --profile desktop remove dsh-short-drama
 ```sh
 npm run typecheck
 npm test
+npm run pack:release
 npm run test:desktop -- "Desktop 可执行文件的完整路径"
 npm run test:desktop -- "Desktop 可执行文件的完整路径" --render
 ```
 
-`npm test` 无需安装 Desktop 或下载模型。后两条命令需要已安装的 Desktop，Windows 传入 `DeepSeek Harness.exe`。测试在临时配置中启动安装包内的宿主，验证插件管理器安装、重启加载、会话工具调用和缺少资源时的拦截。加 `--render` 前先运行 `npm run setup`，测试会复制轻量资源，用本机模拟 H3 提供测试视频，检查导出、解码和重复制作。测试不会修改日常配置或消耗视频额度。
+`npm test` 检查包内文件和工具行为。`npm run pack:release` 在 `dist/` 生成经过清单检查的 npm 发布包。Desktop 测试在临时配置中安装打包产物，验证启用、重启、会话调用和下载失败时的拦截。加 `--published` 时从 npm 安装 `@latest`。加 `--render` 时复制已有轻量资源，改用 `--download` 可从空目录验证首次下载。这两种导出测试都用本机模拟 H3 检查解码和素材复用，不消耗视频额度。
 
-第三方模型和字体在安装时下载。具体版本、来源与校验值见[资源清单](src/resources.ts)，依赖版本见[锁文件](package-lock.json)。使用或分发前请查阅对应项目的说明与许可。
+发布包包含从微软官方 `onnxruntime-node@1.25.1` 提取的 CPU 运行文件。详见 [MIT 许可](third-party/onnxruntime/LICENSE)及[第三方声明](third-party/onnxruntime/ThirdPartyNotices.txt)。
+
+第三方模型和字体在首次制作或主动准备时下载。具体版本、来源与校验值见[资源清单](src/resources.ts)，依赖版本见[锁文件](package-lock.json)。使用或分发前请查阅对应项目的说明与许可。
 
 - **语音与文字**　[SenseVoice](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09) · [Silero VAD](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) · [CAM++](https://huggingface.co/csukuangfj/speaker-embedding-models) · [Qwen3-ASR 与 ForcedAligner](https://github.com/QwenLM/Qwen3-ASR) · [pinyin-pro](https://github.com/zh-lx/pinyin-pro)
 - **画面**　[OpenCV Zoo](https://github.com/opencv/opencv_zoo) · [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) · [MobileNetV2](https://huggingface.co/onnxmodelzoo/mobilenetv2-12) · [DINOv2 Small](https://huggingface.co/onnx-community/dinov2-small)

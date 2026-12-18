@@ -1,6 +1,6 @@
 // Mirror Desktop's profile template, ASAR installation anchor and package manager.
 import assert from "node:assert/strict";
-import { readFileSync, mkdirSync, readdirSync } from "node:fs";
+import { readFileSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -21,6 +21,7 @@ process.env.DSH_PRIMARY_RUNTIME = join(runtime, "primary-runtime");
 process.env.DSH_CLIENT_VERSION = require(installAnchor).version;
 mkdirSync(dir, { recursive: true });
 initProfile(dir, [...PROFILE_TEMPLATES.web.bundles, "@deepseek-ai/dsh-desktop-host"]);
+if (phase === "install") writeFileSync(join(dir, "pnpm-workspace.yaml"), "packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n");
 const profile = loadProfileDirectory("dsh", dir, installAnchor);
 const { ctx, shutdown } = await runProfile({
   environment: loadLayeredEnv("dsh"), profile: "desktop", resolvedProfile: { profile, installAnchor },
@@ -36,9 +37,12 @@ const { ctx, shutdown } = await runProfile({
 async function verify() {
   if (phase === "install") {
     assert.equal(ctx.tools.get("dramaPlan"), undefined);
-    const result = await ctx.pluginManager.installBundle(plugin, { enabled: true });
-    assert.equal(result.application, "applied", JSON.stringify(result.error));
+    const result = await ctx.pluginManager.installBundle(process.env.DRAMA_TEST_PACKAGE, { enabled: true });
+    assert.equal(result.application, "applied", JSON.stringify(result.error) + " " + result.packageResult?.output?.slice(-1800));
   }
+  const installed = join(dir, "node_modules", manifest.name);
+  assert.notEqual(realpathSync(installed), realpathSync(plugin));
+  assert.equal(JSON.parse(readFileSync(join(installed, "package.json"))).version, manifest.version);
   const bundle = (await ctx.pluginManager.listBundles()).find((b) => b.name === manifest.name);
   assert(bundle?.installed && bundle.enabled && !bundle.error && bundle.rows.some((row) => row.entryId), JSON.stringify(bundle));
   assert.equal(bundle.version, manifest.version);
@@ -53,16 +57,25 @@ async function verify() {
     setup: async (scope) => { await ctx.agentPresets.mount(scope, agentPreset); },
   });
   const visible = ctx.tools.getAll(agent).map((tool) => tool.name);
-  for (const name of ["dramaPlan", "dramaProduce", "dramaStatus"]) assert(visible.includes(name), name);
-  const exec = { agent, signal: AbortSignal.timeout(180000), callId: "test-call", rootCallId: "test-root" };
+  for (const name of ["dramaPlan", "dramaProduce", "dramaStatus", "dramaSetup"]) assert(visible.includes(name), name);
+  const timeout = phase === "download" ? 840000 : 150000;
+  const exec = { agent, signal: AbortSignal.timeout(timeout + 30000), callId: "test-call", rootCallId: "test-root" };
   const call = async (name, args) => JSON.parse(await ctx.tools.get(name, agent).execute(args, exec));
   const check = await call("dramaStatus", {});
   assert.equal(check.version, manifest.version);
+  assert.equal(check.runtimeReady, true, JSON.stringify(check));
   assert.equal(check.h3Configured, phase !== "install");
   assert.equal(check.localReady, phase === "render", JSON.stringify(check));
   assert.equal(check.issues.length, phase === "render" ? 0 : 1, JSON.stringify(check));
   assert.equal(check.submitted, false);
-  if (phase === "install") return;
+  if (phase === "install") {
+    const setup = await call("dramaSetup", {});
+    assert.equal(setup.submitted, false);
+    const result = await ctx.jobs.wait(setup.jobId, 30000, agent.id);
+    assert.equal(result.status, "failed");
+    assert.match(result.detail, /HTTPS/);
+    return;
+  }
   const saved = await call("dramaPlan", { title: "安装验证", style: "竖屏", cast: [], retakes: 0,
     episodes: [{ number: 1, title: "空镜", shots: [{ seconds: 4, visual: "树叶飘落" }] }] });
   assert.equal(saved.submitted, false);
@@ -71,13 +84,16 @@ async function verify() {
   const status = await call("dramaStatus", args);
   assert.equal(status.phase, "已规划");
   const job = await call("dramaProduce", args);
-  const outcome = await ctx.jobs.wait(job.jobId, 150000, agent.id);
+  const outcome = await ctx.jobs.wait(job.jobId, timeout, agent.id);
   if (phase === "restart") {
     assert.equal(outcome.status, "failed");
-    assert.match(outcome.detail, /npm run setup/);
+    assert.match(outcome.detail, /HTTPS/);
     return;
   }
   assert.equal(outcome.status, "completed", outcome.detail);
+  const setup = await call("dramaSetup", {});
+  assert.equal((await ctx.jobs.wait(setup.jobId, 30000, agent.id)).status, "completed");
+  assert.equal((await call("dramaStatus", {})).localReady, true);
   const { episodes: [episode] } = await call("dramaStatus", args);
   const report = JSON.parse(readFileSync(episode.report));
   assert.equal(report.decoded, true);

@@ -8,16 +8,20 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { resourcePath, selectedResources } from "../lib/resources.js";
 import { ffmpegPath } from "../lib/runtime.js";
+import { pack, manifest } from "./package.mjs";
 
 const args = process.argv.slice(2);
-const render = args.includes("--render");
-const path = args.find((arg) => arg !== "--render") || process.env.DSH_DESKTOP_EXE;
+const download = args.includes("--download");
+const render = download || args.includes("--render");
+const path = args.find((arg) => !arg.startsWith("--")) || process.env.DSH_DESKTOP_EXE;
 assert(path && existsSync(path), "Pass the installed DeepSeek Harness executable path or set DSH_DESKTOP_EXE. Received " + JSON.stringify(args));
 const temp = resolve(tmpdir());
 const root = mkdtempSync(join(temp, "drama desktop 测试-"));
 const data = join(root, "短剧 数据");
 const profile = join(root, "Harness");
 const env = { ...process.env, DSH_HOME: profile, DRAMA_HOME: data, ELECTRON_RUN_AS_NODE: "1", DSH_TELEMETRY_DISABLED: "1" };
+// A deliberately invalid mirror makes any network attempt fail before fetching.
+env.DRAMA_MODEL_BASE = "http://example.invalid";
 delete env.DRAMA_NODE;
 const requests = [];
 let video;
@@ -40,7 +44,7 @@ const server = createServer(async (req, res) => {
 async function launch(phase) {
   const entry = join(import.meta.dirname, "desktop-host.mjs");
   const result = await promisify(execFile)(resolve(path), ["--expose-internals", entry, phase, root], {
-    env, cwd: root, windowsHide: true, timeout: 240000,
+    env, cwd: root, windowsHide: true, timeout: 900000,
   }).catch((error) => {
     // The loopback Web Host prints a temporary login URL on stdout.
     throw Error(error.stderr || error.message, { cause: error.code });
@@ -51,6 +55,7 @@ async function launch(phase) {
 }
 
 try {
+  env.DRAMA_TEST_PACKAGE = args.includes("--published") ? manifest.name + "@latest" : pack(root);
   await new Promise((done, fail) => server.once("error", fail).listen(0, "127.0.0.1", done));
   await launch("install");
   const providers = { "drama-test": {
@@ -60,16 +65,20 @@ try {
   await launch("restart");
   assert.deepEqual(requests, []);
   if (render) {
-    for (const { name } of selectedResources("light")) {
-      const dest = join(data, name.endsWith(".otf") ? "fonts" : "models", name);
-      mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(resourcePath(name), dest);
+    if (download) {
+      delete env.DRAMA_MODEL_BASE;
+    } else {
+      for (const { name } of selectedResources("light")) {
+        const dest = join(data, name.endsWith(".otf") ? "fonts" : "models", name);
+        mkdirSync(dirname(dest), { recursive: true });
+        copyFileSync(resourcePath(name), dest);
+      }
     }
     const clip = join(root, "test.mp4");
     execFileSync(ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=24",
       "-f", "lavfi", "-i", "sine=frequency=400", "-t", "4", "-c:v", "libx264", "-c:a", "aac", clip], { windowsHide: true });
     video = readFileSync(clip);
-    await launch("render");
+    await launch(download ? "download" : "render");
     assert.deepEqual(requests, ["POST /v1/videos", "GET /v1/videos/fixture", "GET /v1/videos/fixture/content"]);
   }
 } finally {

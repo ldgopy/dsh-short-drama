@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 
 export const home = process.env.DRAMA_HOME || join(homedir(), ".dshShortDrama");
 if (!isAbsolute(home)) throw Error("DRAMA_HOME 必须为绝对路径");
@@ -9,7 +9,7 @@ export const modelDir = join(home, "models");
 export const fontDir = join(home, "fonts");
 export const qwenEnv = join(home, "qwenEnv");
 export const qwenPython = join(qwenEnv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-export const qwenEntry = join(import.meta.dirname, "../src/qwenSpeech.py");
+export const qwenEntry = join(import.meta.dirname, "qwenSpeech.py");
 
 const speechModels = [
   {
@@ -162,11 +162,4 @@ export function selectedResources(quality: Quality) {
 
 export function resourcePath(name: string) {
   return join(name.endsWith(".otf") ? fontDir : modelDir, name);
-}
-
-export function requireModels(quality: Quality = "light") {
-  if (quality === "high" && (!existsSync(qwenPython) || !existsSync(join(qwenEnv, "ready"))))
-    throw Error("高质量语音环境未就绪，请先运行 npm run setup -- --high");
-  const missing = selectedResources(quality).filter((r) => statSync(resourcePath(r.name), { throwIfNoEntry: false })?.size !== r.size);
-  if (missing.length) throw Error("缺少质检资源，请运行 npm run setup" + (quality === "high" ? " -- --high" : "") + "。缺少 " + missing.map((r) => r.name).join("、"));
 }

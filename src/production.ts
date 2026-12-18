@@ -2,7 +2,7 @@ import { hash } from "./content.ts";
 import { db } from "./storage.ts";
 import { lockPlan, readPlan, writePlan, type Progress, type Series } from "./plans.ts";
 import { host, parameters } from "./h3.ts";
-import { requireModels } from "./resources.ts";
+import { prepareResources } from "./setup.ts";
 import { closeVisionModels } from "./visionModels.ts";
 import { enqueue, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
 import { episode, type Episode } from "./spec.ts";
@@ -110,7 +110,7 @@ export async function start(input: Request) {
     const series = readPlan(id);
     const selected = series.script.episodes.filter((s) => !input.episodes || input.episodes.includes(s.number));
     if (input.episodes && selected.length !== input.episodes.length) throw Error("集号重复或不存在");
-    requireModels(series.script.quality);
+    await prepareResources(series.script.quality);
     if (input.replaceLost) {
       if (input.attach) throw Error("补录任务号和重新生成不能同时使用");
       const { jobId, remoteId } = input.replaceLost;

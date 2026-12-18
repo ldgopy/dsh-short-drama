@@ -27,11 +27,12 @@ export const ffprobePath = executable("ffprobe", process.env.DRAMA_FFPROBE);
 export function requireNative() {
   for (const modules of [["sherpa-onnx-node"], ["sharp", "onnxruntime-node"]]) {
     try {
-      execFileSync(process.execPath, ["-e", "for (const name of process.argv.slice(1)) require(name)", ...modules], {
+      const paths = modules.map((name) => require.resolve(name === "onnxruntime-node" ? "./ort/dist/index.js" : name));
+      execFileSync(process.execPath, ["-e", "for (const name of process.argv.slice(1)) require(name)", ...paths], {
         cwd: join(import.meta.dirname, ".."), windowsHide: true, timeout: 30000, stdio: "pipe",
       });
     } catch {
-      throw Error("无法加载 " + modules.join("、") + "，请在当前电脑执行 npm ci --include=optional 和 npm run setup");
+      throw Error("无法加载 " + modules.join("、") + "，请检查平台兼容性，并通过 Harness 插件管理器重新安装 dsh-short-drama@latest");
     }
   }
 }

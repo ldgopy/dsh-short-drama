@@ -1,4 +1,4 @@
-import { plan, produce, status } from "./contract.ts";
+import { plan, produce, setup, status } from "./contract.ts";
 import { requireMedia, requireNative } from "./runtime.ts";
 import type { Video } from "./video.ts";
 
@@ -14,6 +14,13 @@ async function run() {
   const action = process.argv[2];
   const planId = action === "dramaStatus" ? status.parse(input).planId : undefined;
   if (action === "dramaStatus" && !planId) return (await import("./diagnostics.ts")).diagnose();
+  if (action === "dramaSetup") {
+    const { quality } = setup.parse(input);
+    requireMedia();
+    requireNative();
+    await (await import("./setup.ts")).prepareResources(quality, { installPython: quality === "high" });
+    return { quality, localReady: true, submitted: false };
+  }
   if (!video?.instance) throw Error("缺少短剧任务目录标识");
   if (action === "dramaProduce" && (!video.host || !video.model)) throw Error("缺少 Harness 视频模型配置");
   // 只在本次运行器内设置，后台 worker 沿用启动时的服务快照。
@@ -25,10 +32,9 @@ async function run() {
   if (planId) return (await import("./status.ts")).summary(planId);
   if (action === "dramaProduce") {
     const request = produce.parse(input);
-    const production = await import("./production.ts");
     requireMedia();
     requireNative();
-    return production.start(request);
+    return (await import("./production.ts")).start(request);
   }
   throw Error("未知短剧操作");
 }

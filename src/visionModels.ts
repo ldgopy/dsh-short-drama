@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const sessions = new Map<string, Promise<InferenceSession>>();
 
 export function visionRuntime(): typeof import("onnxruntime-common") {
-  return require("onnxruntime-node");
+  return require("./ort/dist/index.js");
 }
 
 export function visionModel(name: string) {

@@ -1,8 +1,29 @@
 {
   "name": "dsh-short-drama",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "在 DeepSeek Harness 里用一个视频模型制作连续短剧，跨镜复用人像与音色，本地质检、剪辑并逐集导出。",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ldgopy/dsh-short-drama.git"
+  },
+  "homepage": "https://github.com/ldgopy/dsh-short-drama#readme",
+  "bugs": "https://github.com/ldgopy/dsh-short-drama/issues",
+  "keywords": ["deepseek-harness", "dsh-plugin", "short-drama", "video", "cordis"],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "files": [
+    "lib/*.js",
+    "lib/ort/",
+    "third-party/onnxruntime/",
+    "lib/qwenSpeech.py",
+    "cordis.yml",
+    "locale/*.json",
+    "readme.md",
+    "readmeEn.md",
+    "license.txt"
+  ],
   "license": "Apache-2.0",
   "type": "module",
   "main": "./lib/index.js",
@@ -16,16 +37,16 @@
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/runtime.mjs",
+    "prepack": "npm run build",
+    "pack:release": "npm run build && node test/release.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test test/*.test.mjs",
     "pretest:desktop": "npm run build",
-    "test:desktop": "node test/desktop.mjs",
-    "setup": "npm run build && node --disable-warning=ExperimentalWarning lib/setup.js"
+    "test:desktop": "node test/desktop.mjs"
   },
   "dependencies": {
     "onnxruntime-common": "1.25.1",
-    "onnxruntime-node": "1.25.1",
     "pinyin-pro": "3.29.5",
     "sharp": "0.35.6",
     "sherpa-onnx-node": "2.0.4",
@@ -39,6 +60,7 @@
   },
   "devDependencies": {
     "@types/node": "24.19.5",
+    "onnxruntime-node": "1.25.1",
     "typescript": "5.9.3"
   },
   "overrides": {

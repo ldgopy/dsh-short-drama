@@ -22,5 +22,18 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm test
+      - name: Install the release archive with Desktop's pnpm version
+        shell: bash
+        run: |
+          npm run pack:release
+          archive="$(node -p "require('node:path').resolve('dist/dsh-short-drama-' + require('./package.json').version + '.tgz')")"
+          target="$(mktemp -d)"
+          (
+            cd "$target"
+            echo '{"private":true}' > package.json
+            printf 'nodeLinker: hoisted\nautoInstallPeers: false\n' > pnpm-workspace.yaml
+            npm exec --yes --package=pnpm@11.28.5 -- pnpm add "$archive"
+          )
+          node test/installed.mjs "$target"

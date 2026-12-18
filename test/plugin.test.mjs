@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { parse } from "yaml";
+import { pack } from "./package.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "短剧 test-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -46,22 +47,45 @@ test("bundle patch resolves the compiled plugin and serializable input schemas",
   const patch = parse(readFileSync(new URL("../" + manifest.dsh.bundle.patch, import.meta.url), "utf8"));
   assert.deepEqual(patch, [{ insert: [{ id: plugin.name, name: manifest.name }] }]);
   const { tools } = harness();
-  assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaProduce", "dramaStatus"]);
+  assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaProduce", "dramaSetup", "dramaStatus"]);
   for (const tool of tools.values()) {
     assert.deepEqual(tool.parameters, JSON.parse(JSON.stringify(tool.parameters)));
     assert.equal(tool.parameters.type, "object");
   }
 });
 
+test("the npm artifact includes all runtime files and no user data or source checkout", () => {
+  assert(!manifest.private);
+  assert.equal(manifest.publishConfig.access, "public");
+  assert.equal(manifest.scripts.postinstall, undefined);
+  assert(existsSync(pack(root)));
+});
+
 test("self-test works before setup without configuration, keys or production data", async () => {
   const result = await harness().call("dramaStatus", {});
   assert.equal(result.version, manifest.version);
+  assert.equal(result.runtimeReady, true);
   assert.equal(result.localReady, false);
   assert.equal(result.h3Configured, false);
   assert.equal(result.submitted, false);
   assert(result.missing.includes("senseVoice.onnx"));
   // Only the absent models should need attention. FFmpeg, FFprobe and native modules must work.
   assert.equal(result.issues.length, 1, result.issues.join("\n"));
+  assert.equal(existsSync(join(root, "data")), false);
+  assert.equal(existsSync(join(root, "models")), false);
+});
+
+test("resource preparation rejects untrusted mirrors and releases the lock without using the video service", async (t) => {
+  const previous = process.env.DRAMA_MODEL_BASE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DRAMA_MODEL_BASE;
+    else process.env.DRAMA_MODEL_BASE = previous;
+  });
+  process.env.DRAMA_MODEL_BASE = "http://example.invalid";
+  const { prepareResources } = await import("../lib/setup.js");
+  await assert.rejects(prepareResources(), /HTTPS/);
+  await assert.rejects(prepareResources("high"), /dramaSetup/);
+  assert.equal(existsSync(join(root, "qwenEnv")), false);
   assert.equal(existsSync(join(root, "data")), false);
 });
 

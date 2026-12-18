@@ -57,27 +57,38 @@ export function apply(ctx: Context) {
           const input = actions.dramaPlan.parse(args);
           return invoke(action, input, await resolveVideo(ctx, action, input), exec.signal);
         }
-        if (!exec.agent) throw Error("需要在 DeepSeek Harness 对话中启动制作");
-        const input = actions.dramaProduce.parse(args);
-        const video = await resolveVideo(ctx, action, input);
+        if (!exec.agent) throw Error("需要在 DeepSeek Harness 对话中启动后台任务");
+        const input = actions[action].parse(args);
+        const video = "planId" in input ? await resolveVideo(ctx, action, input) : undefined;
+        const task = "planId" in input ? {
+          label: "短剧制作 " + input.planId,
+          completed: "已导出，请用 dramaStatus 查看 " + input.planId,
+          cancelled: "停止后续镜头。已提交的素材仍会就绪，可用原计划续作。",
+          response: { planId: input.planId },
+        } : {
+          label: "准备短剧资源 " + input.quality,
+          completed: "短剧资源已就绪 " + input.quality,
+          cancelled: "已停止准备资源，可用 dramaSetup 续传。",
+          response: { quality: input.quality, submitted: false },
+        };
         exec.signal.throwIfAborted();
         const jobId = ctx.jobs.start({
           kind: "drama",
-          label: "短剧制作 " + input.planId,
+          label: task.label,
           owner: exec.agent.id,
           toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
           run(job) {
             const controller = new AbortController();
             const done = invoke(action, input, video, controller.signal, job).then<Result, Result>(
-              (result) => ({ status: "completed", result, detail: "已导出，请用 dramaStatus 查看 " + input.planId }),
+              (result) => ({ status: "completed", result, detail: task.completed }),
               (err) => controller.signal.aborted
-                ? { status: "killed", detail: "停止后续镜头。已提交的素材仍会就绪，可用原计划续作。" }
+                ? { status: "killed", detail: task.cancelled }
                 : { status: "failed", detail: String(err).slice(-1000) },
             );
             return { cancel() { controller.abort(); }, done };
           },
         });
-        return JSON.stringify({ jobId, planId: input.planId, state: "background" });
+        return JSON.stringify({ jobId, state: "background", ...task.response });
       },
     });
   }
