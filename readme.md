@@ -14,6 +14,8 @@
 
 这段 AI 短剧由插件导出。预览把两镜并排播放，方便对比林秋的发卡、衣着和窗边的光线。打开有声成片可以听到两句对白如何接在一起。
 
+> **版本提示**　[剧本试演、拍前检查与局部返工](#试演和局部返工)需要 0.5.0 及以上版本。GitHub 主线和 npm 最新版可能不同。安装后先用 `dramaStatus({})` 核对版本。
+
 ## 快速安装
 
 打开 DeepSeek Harness Desktop 的**插件**页面，在安装框输入包名并确认安装。
@@ -47,11 +49,46 @@ dsh-short-drama@latest
 | 你在对话里说 | 插件做什么 | 会提交视频生成吗 |
 | --- | --- | --- |
 | “先把两集分镜保存好，告诉我最多拍几次。” | `dramaPlan` 检查剧本，返回计划号、时长和调用上限 | 不会 |
-| “只拍第一集。” | `dramaProduce` 在后台逐镜制作，优先复用已有素材 | 按需生成或补拍 |
+| “先试读全剧，标出超时镜头。” | `dramaRehearse` 返回本机分镜页 | 不会 |
+| “只检查第一集，哪些镜头要花额度？” | `dramaPreflight` 列出模型、上传素材和次数上限 | 不会 |
+| “我确认这份清单，只拍第一集。” | `dramaProduce` 在后台逐镜制作，优先复用已有素材 | 按需生成或补拍 |
 | “给我成片和需要复听的时间点。” | `dramaStatus` 查询进度、成片路径和复核清单 | 不会 |
 
 > [!IMPORTANT]
 > 当前适配 **MiniMax H3 兼容服务**。请自备能调用工具的语言模型和一个可访问的视频服务。安装包不含视频模型、账号或生成额度。首次使用建议先保存分镜，确认调用上限后再开拍。
+
+## 试演和局部返工
+
+**先听一遍，再开拍。** 在 Harness 中可以直接说。
+
+> 用 dramaRehearse 试演这份剧本，配悬疑音乐，给我可以打开的页面和超时镜头。暂时不要拍。
+
+传已保存的 `planId` 或独立 `script`，二选一。独立试演无需配置 H3，也不会从剧本路径导入演员。打开 `page`，点击「全剧播放」。页面按剧本顺序播放，优先使用 `stills` 中指定的分镜图，其次是已生效的角色、服装和场景图片。没有图片时用站位示意或文字卡。分镜图只用于试演。`music` 支持 `calm`、`suspense` 和 `off`，不会写入成片。
+
+试读只用浏览器提供的本机中文语音。缺少本机语音时按估时显示字幕。`overrun` 按字数和停顿估算，页面在朗读结束后另列实读时间。试演页和清单包含剧本文字及本机文件链接，请留在本机查看。
+
+**核对本轮清单。** 让助手先调用 `dramaPreflight`，打开 `sheet` 查看提供商、模型、逐镜时长、画面、按实际发送顺序排列的图片和音色，以及各次请求的提示词。`maxVideoRequests` 和 `maxVideoSeconds` 是本轮新增生成的上限，包含可用的自动补拍额度。定妆尚未确认时只列本阶段。对话最多展开 20 行，`episodes` 汇总全部镜号。费用按服务商价格另算。
+
+同意清单后，助手将返回的 `produceArgs` 原样传给 `dramaProduce`。缺少 `confirmation` 只会预检。更改参数、选集或制作进度后请重新预检。遇到「新参考待确认」时，上镜新提取的素材尚未随下一次生成发出。重新查看清单，确认后继续。助手负责在对话中征得同意，插件核对清单与请求是否一致。
+
+**只重拍第三镜。** 假设第一集已经完整导出。
+
+> 第三镜的价格应该是九块九。只重拍第三镜，其余镜头保持不变。给我看新旧对白、接戏影响和最多新增几次生成，等我确认。
+
+助手将以下内容和原 `planId` 一起传给 `dramaPreflight`。
+
+```json
+{
+  "revision": {
+    "episode": 1,
+    "shots": [{ "shot": 3, "lines": [{ "who": "店员", "text": "只要九块九。" }] }]
+  }
+}
+```
+
+`shot` 从 1 开始，按成片播放顺序定位。`lines` 替换整镜对白，需保留该镜其他台词。也可以改 `visual`、`seconds`，或只给镜号按原稿重拍。返工默认 `retakes: 0`，上例最多新增 **1 次**。`continuity` 提示后续接戏链，`review` 列出共用角色或场景道具的其他镜头和集数。这些提示基于分镜关系，仍需人工检查。只有明确指定 `cascade: true` 才一起重拍接戏链。
+
+预检在本机派生该集的子计划，保留其他镜头的任务和剪辑区间。确认后用子计划重新合成，原成片保留。重复相同申请会复用相同版本。需要再拍一版时，从上一个已导出的子计划继续。可用 `dramaStatus` 中的 `episodes[].takes` 核对镜号和任务号。
 
 ## 命令行安装
 
@@ -94,7 +131,7 @@ pnpm dsh plugin --profile web add dsh-short-drama@latest
 
 ## 试拍两镜
 
-新建一个对话，依次发送下面三条消息。第一条可以用来检查插件是否已经加载。
+新建一个对话，按下面的步骤操作。第一条可以用来检查插件是否已经加载。
 
 **第一步，保存计划，暂不开拍。**
 
@@ -108,7 +145,11 @@ pnpm dsh plugin --profile web add dsh-short-drama@latest
 
 按上述要求保存分镜后，结果应包含 `planId`、`quality: "light"` 和 `submitted: false`。两镜共 12 秒，另加 2 秒片头，剪辑前预计 **14 秒**。关闭补拍后最多发起 **2 次**视频生成，实际时长取决于原片和剪辑。
 
-**第二步，确认预算后开拍。**
+**第二步，预检并确认。**
+
+> 用 dramaPreflight 列出本轮第一集的模型、镜头、参考素材和预算，等我确认。
+
+核对清单后再说。若中途需要确认新参考，请查看更新后的清单。
 
 > 用刚才的计划号制作第 1 集。完成后给我 MP4 链接，列出自动修过的地方和仍需复核的地方。
 
@@ -162,16 +203,16 @@ flowchart TD
 
 在上例中，若两场近景都可独立拍摄，`shootOrder` 为 `[2,3,1,4]`，最终仍按 1 至 4 镜播放。可在单人镜头标 `portrait: true` 优先选用，背影、遮脸或不宜提前的镜头填 `false`。接戏、不同服装或依赖未建立道具的镜头不会提前。计划中的顺序为预计值，实际顺序随已有素材调整，恢复时沿用已保存的顺序。没有可用近景时，自动模式会提示风险，仍按正片预算拍摄。
 
-**试镜和确认。** 要求助手用 `studio` 规划，先查看 `casting.studio` 和整份计划的 `maxVideoRequests`。总上限包含首次试镜和正片补拍，各集的上限只含正片。试镜片段不进入成片。
+**试镜和确认。** 以下每轮操作都先预检，等你同意清单后再执行。 要求助手用 `studio` 规划，先查看 `casting.studio` 和整份计划的 `maxVideoRequests`。总上限包含首次试镜和正片补拍，各集的上限只含正片。试镜片段不进入成片。
 
-1. 说“只试镜第一集，给我预览”。助手用 `dramaProduce` 传 `episodes: [1]` 和 `stage: "casting"`。待确认时重复普通制作不会自动通过。
+1. 说“只试镜第一集，给我预览”。助手先用 `dramaPreflight` 传 `episodes: [1]` 和 `stage: "casting"`。待确认时重复普通制作不会自动通过。
 2. 打开 `dramaStatus` 返回的 `casting.gallery` 本地预览页，对照主图、角度、服装、试镜视频和可用的音色。每人在 `casting.items` 中都有自己的 `previewId`。无可用人像的试镜不能确认。
 3. 说“保留女主，只额外付费重拍男主一次，改成短发”。助手传 `redoCasting: {previewId, look}`，仅对未确认的独立试镜有效。每次单独重拍最多增加 1 次 6 秒视频请求，旧编号随即失效。实际新增及复用次数见每人的 `videoRequests`。
 4. 说“确认这两位，开拍第一集”。助手传相同计划号和集号，把确认的编号放入 `approveCasting` 数组。只确认时同时传 `stage: "casting"`。尚有角色待确认时暂停。只做试镜的请求不会提交正片。
 
 **导入和复用。** 在 `cast[].source` 传本人有权使用的本地单人 JPG、PNG、WebP 或 MP4 绝对路径。保存计划时复制素材，制作时在本机检查人脸、从视频选帧，导入视频不提取音色。确认后，选中的参考图会发送给计划指定的视频服务。导入原视频保存在本机。请在分享状态报告前检查其中的素材路径。
 
-用 `dramaStatus({library:true})` 查询本机演员库，可加 `planId` 限定服务。演员号来自已生效的角色记录，历史计划也可查询。将所选 `actorId` 填到新剧的 `cast[]` 即可改名复用，保持提供商、地址和视频模型一致。新计划保留保存时的参考快照。一个角色只能选 `source` 或 `actorId` 其中之一。
+用 `dramaStatus({library:true})` 查询本机演员库，可加 `planId` 限定服务。演员号来自已生效的角色记录，历史计划也可查询。将所选 `actorId` 填到新剧的 `cast[]` 即可改名复用，保持提供商、地址和视频模型一致。新计划保留保存时的参考快照。一个角色只能选 `source` 或 `actorId` 其中之一。只有音色样本的演员号可用于画外音。场景或道具可以通过 `objects[].image` 指定授权图片，保存计划时会固定图片内容。续拍用 `continueFrom` 继承同名资产，`dramaStatus.objects` 可查看实际图片。
 
 **换装。** `cast[].look` 写固定身份特征。用 `outfits` 分开声明服装，第一套为默认值。每套可另附 `image` 本地服装图，导入也需要确认。在换装那一镜填写 `outfits: [{"who":"周岚","name":"冬装"}]`。
 
@@ -277,9 +318,9 @@ GET /v1/videos/{id}/content
 <details>
 <summary>任务停止或提交结果不明，会不会重复扣费？</summary>
 
-停止后台任务会阻止后续镜头提交，已经发给服务的任务仍可能完成并计费。先查原计划，再恢复制作。若提示“提交结果未知”，请在服务端核实远端任务号，使用 `dramaProduce.attach` 补录当前镜头的 `jobId` 和 `remoteId`。插件不会自动重发状态不明的生成请求。
+停止后台任务会阻止后续镜头提交，已经发给服务的任务仍可能完成并计费。先查原计划，再恢复制作。若提示“提交结果未知”，请在服务端核实远端任务号，使用 `dramaPreflight.attach` 补录当前镜头的 `jobId` 和 `remoteId`。插件不会自动重发状态不明的生成请求。
 
-如果查询已提交的任务反复返回 HTTP 404，先检查服务地址、账号和服务端任务记录。普通恢复只会继续查询原任务。核实任务确已丢失并明确同意重新付费后，才可将 `dramaStatus` 对应集返回的 `replaceLost` 原样传给 `dramaProduce`。插件会再次核对两个任务号和远端状态。如果原任务恢复，就沿用原任务。**授权重发可能超出起初的生成上限**，新版计划的 `videoRequests.queued` 包含重发次数，其中 `replacements` 单列重发数。
+如果查询已提交的任务反复返回 HTTP 404，先检查服务地址、账号和服务端任务记录。普通恢复只会继续查询原任务。核实任务确已丢失并明确同意重新付费后，才可将 `dramaStatus` 对应集返回的 `replaceLost` 原样传给 `dramaPreflight`，审核新清单后再执行。插件会再次核对两个任务号和远端状态。如果原任务恢复，就沿用原任务。**授权重发可能超出起初的生成上限**，新版计划的 `videoRequests.queued` 包含重发次数，其中 `replacements` 单列重发数。
 
 </details>
 
@@ -292,7 +333,7 @@ GET /v1/videos/{id}/content
 
 ## 开发与资源
 
-[工具入口](src/index.ts)按[分镜契约](src/contract.ts)注册工具，通过[子进程](src/bridge.ts)执行[自检](src/diagnostics.ts)、[保存计划](src/plans.ts)、[查询状态](src/status.ts)或[制作](src/production.ts)。[存储层](src/storage.ts)管理 SQLite 表和事务。制作依次经过[任务队列](src/jobs.ts)、[音画质检](src/review.ts)、[选片剪修](src/edit.ts)和[成片导出](src/render.ts)。
+[工具入口](src/index.ts)按[分镜契约](src/contract.ts)注册工具，通过[子进程](src/bridge.ts)执行[自检](src/diagnostics.ts)、[保存计划](src/plans.ts)、[查询状态](src/status.ts)或[制作](src/production.ts)。[试演](src/rehearsal.ts)生成本机页面。[预检](src/preflight.ts)和拍摄共用[请求构造](src/shoot.ts)，[返工](src/revision.ts)在本机派生新版本。[存储层](src/storage.ts)管理 SQLite 表和事务。制作依次经过[任务队列](src/jobs.ts)、[音画质检](src/review.ts)、[选片剪修](src/edit.ts)和[成片导出](src/render.ts)。
 
 ```sh
 npm run typecheck
@@ -300,6 +341,7 @@ npm test
 npm run pack:release
 npm run test:desktop -- "Desktop 可执行文件的完整路径"
 npm run test:desktop -- "Desktop 可执行文件的完整路径" --render
+node test/casting-render.mjs docs/demo/the-postmark.jpg
 ```
 
 `npm test` 检查包内文件和工具行为。`npm run pack:release` 在 `dist/` 生成经过清单检查的 npm 发布包。Desktop 测试在临时配置中安装打包产物，验证启用、重启、会话调用和下载失败时的拦截。加 `--published` 时从 npm 安装 `@latest`。加 `--render` 时复制已有轻量资源，改用 `--download` 可从空目录验证首次下载。这两种导出测试都用本机模拟 H3 检查解码和素材复用，不消耗视频额度。

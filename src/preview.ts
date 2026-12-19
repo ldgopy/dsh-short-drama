@@ -6,8 +6,8 @@ import { output } from "./storage.ts";
 import type { CastingItem } from "./plans.ts";
 import { getJob } from "./jobs.ts";
 
-const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-const url = (file: string) => escape(pathToFileURL(file).href);
+export const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+export const url = (file: string) => escape(pathToFileURL(file).href);
 const angles = { front: "正面", left: "左侧", right: "右侧" };
 
 function card(item: CastingItem) {

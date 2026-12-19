@@ -14,6 +14,8 @@
 
 The plugin exported this AI-generated episode. The preview plays both shots together so you can compare Lin Qiu’s hair clip, sweater and window light. Open the MP4 to hear the two lines in sequence in Mandarin.
 
+> **Version check**　[Rehearsal, preflight and selective reshoots](#rehearsal-and-selective-reshoots) require 0.5.0 or later. The GitHub branch can be ahead of npm. Check the installed version with `dramaStatus({})`.
+
 ## Quick start
 
 Open **Plugins** in DeepSeek Harness Desktop, enter the following npm package name and confirm installation.
@@ -47,11 +49,36 @@ You decide the story, budget, and episodes in chat. The language model in Harnes
 | Ask in chat | What happens | Video requests |
 | --- | --- | --- |
 | “Save the first two episodes and give me the maximum number of takes.” | `dramaPlan` validates the script and returns a plan ID, duration estimates, and request limits. | None |
-| “Produce episode 1 only.” | `dramaProduce` runs in the background and reuses existing footage where possible. | New shots and retakes as needed |
+| “Read the script and flag long lines.” | `dramaRehearse` creates a local storyboard. | None |
+| “Show the budget for episode 1.” | `dramaPreflight` lists the model, outgoing files and generation limits. | None |
+| “I approve this sheet. Produce episode 1 only.” | `dramaProduce` runs in the background and reuses existing footage where possible. | New shots and retakes as needed |
 | “Show me the finished video and the lines I should listen to.” | `dramaStatus` returns progress, output paths, and review notes. | None |
 
 > [!IMPORTANT]
 > Bring a tool-capable language model and a **MiniMax H3-compatible video service**. The plugin includes neither a video model nor service credentials or credits. Local speech recognition, pronunciation checks, and OCR are designed for **Chinese dialogue and captions**. The examples below keep the spoken lines in Mandarin.
+
+## Rehearsal and selective reshoots
+
+**Rehearse locally.** Give `dramaRehearse` either a saved `planId` or a standalone `script`. A standalone read needs no H3 configuration and ignores actor import paths. Open `page` and click 全剧播放. The board uses optional `stills` for each shot, saved references, or a blocking sketch and text. Stills are for rehearsal only. Choose `calm`, `suspense` or `off` for the temporary score. The browser uses local Chinese voices when available and timed captions otherwise. `overrun` estimates dialogue length. The player reports actual speech time separately. Keep these pages private because they contain script text and local file links.
+
+**Review each batch.** Ask for `dramaPreflight` before production, casting, recovery or a reshoot. Open `sheet` to check the provider, model, durations, ordered image and voice references and actual prompts. `maxVideoRequests` and `maxVideoSeconds` cover new generations authorized in this batch, including possible retakes. Billing depends on the service. Pending casting limits the batch to that stage. The response lists up to 20 detailed rows and summarizes the complete scope in `episodes`.
+
+After you agree, the assistant passes the returned `produceArgs` unchanged to `dramaProduce`. Without `confirmation` the tool only previews. Changes to the scope or progress require another check. If a new portrait, voice or continuity frame changes the next request, production pauses before submission. Review the updated sheet before continuing. The assistant obtains consent in chat and the plugin checks the request against the sheet.
+
+**Fix one shot.** Ask “Correct the price in shot 3 to 9.90. Keep every other shot. Show the dialogue changes, continuity risks and maximum extra requests before shooting.” For a completed episode, supply the original plan ID to `dramaPreflight` with this field.
+
+```json
+{
+  "revision": {
+    "episode": 1,
+    "shots": [{ "shot": 3, "lines": [{ "who": "店员", "text": "只要九块九。" }] }]
+  }
+}
+```
+
+Shot numbers start at 1 in playback order. `lines` replaces all dialogue in that shot. You can also change `visual` or `seconds`, or specify only the number for a fresh take. Reshoots default to zero automatic retakes, so this example adds **at most one request**. `continuity` flags chained shots. `review` flags shared cast and objects across episodes for human review. Only `cascade: true` expands the reshoot to the continuity chain.
+
+Preview creates a local child plan for the episode. Its export reuses the other selected takes and edit ranges, preserving the original video. Repeat the request to reuse the same revision or use the completed child ID to make a further version. Compare `episodes[].takes` in `dramaStatus` to verify shot and job IDs.
 
 ## Command line installation
 
@@ -108,7 +135,11 @@ Send the following messages in order. The first step saves a plan without submit
 
 Look for `planId`, `quality: "light"`, and `submitted: false`. The two shots plus a two-second title card give an estimate of **14 seconds** before editing. With retakes disabled, the plan allows **up to two video requests**. Actual duration depends on the footage and edits.
 
-**2. Start production when the budget looks right.**
+**2. Check the sheet before production.**
+
+> Run dramaPreflight on episode 1 and show the model, references and request limit. Wait for my approval.
+
+After reviewing the sheet, confirm the batch. Review any new references if production pauses.
 
 > Produce episode 1 using that plan ID. When it finishes, give me the MP4 link and separate automatic fixes from items I should review.
 
@@ -162,8 +193,10 @@ Mark a preferred independent close-up with `portrait: true`. Use `false` for a h
 
 **Audition and approve**
 
+Preflight each operation and approve its sheet before execution.
+
 1. Request `studio` in the plan. Review `casting.studio` and the top-level `maxVideoRequests`, which includes initial auditions and episode retakes. Each episode's limit covers its own footage only.
-2. Pass the plan ID and e.g. `episodes: [1]` to `dramaProduce`. Use `stage: "casting"` to work on auditions and imports only. Open the local `casting.gallery` page returned by `dramaStatus` to compare portraits, available side views, clothing, audition clips and voice samples. Each actor has a preview ID in `casting.items`. Pending previews never advance automatically.
+2. Pass the plan ID and e.g. `episodes: [1]` to `dramaPreflight`. Use `stage: "casting"` to work on auditions and imports only. Open the local `casting.gallery` page returned by `dramaStatus` to compare portraits, available side views, clothing, audition clips and voice samples. Each actor has a preview ID in `casting.items`. Pending previews never advance automatically.
 3. To pay for one new audition, send `redoCasting: {previewId, look}` with the pending studio preview ID and optional revised appearance. This replaces only that preview and invalidates its old ID. Each explicit retry can add one six-second request outside the initial budget. Check each actor's `videoRequests` for queued and reused takes.
 4. After review, send the same plan ID, episode selection and `approveCasting` array of accepted preview IDs. Use `stage: "casting"` for approval only. Otherwise production starts once all required previews are approved. A failed portrait extraction cannot be approved. Auditions stay out of the episode timeline.
 
@@ -171,7 +204,7 @@ Mark a preferred independent close-up with `portrait: true`. Use `false` for a h
 
 Set `cast[].source` to an absolute local path to a single-person JPG, PNG, WebP or MP4 you have permission to use. Planning saves a local copy. Production checks the face locally and waits for approval. Only selected images from an imported video are used as references. The original clip and its audio stay local. The configured H3 service receives approved references when a shot uses them.
 
-Call `dramaStatus({library:true})` to list available local actors, including those in earlier plans. Add a plan ID to limit results to its service. Use an `actorId` in a new cast entry to reuse a face and voice under a different name on the same provider, service address and model. Pick either `source` or `actorId` for a given actor. References are copied at planning time.
+Call `dramaStatus({library:true})` to list available local actors, including those in earlier plans. Add a plan ID to limit results to its service. Use an `actorId` in a new cast entry to reuse a face and voice under a different name on the same provider, service address and model. Pick either `source` or `actorId` for a given actor. References are copied at planning time. Voice-only actors can be reused for off-screen narration. Supply an authorized set or prop image in `objects[].image`. Use `continueFrom` for named assets and `dramaStatus.objects` to inspect the saved images.
 
 **Wardrobe**
 
@@ -267,9 +300,9 @@ GET /v1/videos/{id}/content
 <details>
 <summary>Will stopping or resuming a job charge me twice?</summary>
 
-Stopping a background job prevents later shots from being submitted. Requests already received by the service may still complete and incur charges. Check the original plan before resuming. If submission status is unknown, verify the remote job ID with the provider and supply the matching `jobId` and `remoteId` through `dramaProduce.attach`. The plugin does not automatically resubmit an uncertain request.
+Stopping a background job prevents later shots from being submitted. Requests already received by the service may still complete and incur charges. Check the original plan before resuming. If submission status is unknown, verify the remote job ID with the provider and supply the matching `jobId` and `remoteId` through `dramaPreflight.attach`. The plugin does not automatically resubmit an uncertain request.
 
-If polling repeatedly returns HTTP 404, check the address, account, and provider's job history. A normal resume polls the existing job. Only after confirming the job was lost and explicitly accepting another charge should you pass the episode's `replaceLost` object from `dramaStatus` unchanged to `dramaProduce`. The plugin checks both IDs and polls again. If the original job has recovered, it continues that job. **An authorized replacement can exceed the original request limit.** For new plans, `videoRequests.queued` includes replacements and `videoRequests.replacements` counts them separately.
+If polling repeatedly returns HTTP 404, check the address, account, and provider's job history. A normal resume polls the existing job. Only after confirming the job was lost and explicitly accepting another charge should you pass the episode's `replaceLost` object from `dramaStatus` unchanged to `dramaPreflight` and review the new sheet. The plugin checks both IDs and polls again. If the original job has recovered, it continues that job. **An authorized replacement can exceed the original request limit.** For new plans, `videoRequests.queued` includes replacements and `videoRequests.replacements` counts them separately.
 
 </details>
 

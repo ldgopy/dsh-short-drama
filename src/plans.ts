@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { hash } from "./content.ts";
 import { data, db } from "./storage.ts";
-import { plan, type Script } from "./contract.ts";
+import { plan, type Script, type Scene } from "./contract.ts";
 import { portraitScene, shootOrder, validate, type Reference } from "./story.ts";
 import type { Take } from "./edit.ts";
 import { importAsset } from "./imports.ts";
@@ -36,8 +36,12 @@ export type Progress = {
   duration?: number;
   review?: string[];
 };
+type RevisionText = Pick<Scene, "visual" | "seconds" | "lines">;
 export type Series = {
   script: Script;
+  revision?: { changes: { shot: number; before: RevisionText; after: RevisionText }[];
+    parent: string; episode: number; requested: number[]; remake: number[]; retained: number[];
+    continuity: number[]; review: { episode: number; shots: number[]; shared: string[] }[] };
   refs: [string, Reference][];
   casting?: CastingItem[];
   gallery?: string;
@@ -80,9 +84,10 @@ export async function save(script: Script) {
       const project = readPlan(id);
       const actor = project.script.cast[Number(index) - 1];
       const ref = actor && new Map(project.refs).get(actor.name);
-      if (!ref?.picture || (project.script.videoProvider && project.script.videoProvider !== script.videoProvider))
+      if ((!ref?.picture && (!ref?.voice || visible.has(who))) || (project.script.videoProvider && project.script.videoProvider !== script.videoProvider))
         throw Error("同一视频服务中找不到已确认演员 " + person.actorId);
-      asset(ref.picture, "image");
+      if (ref.picture) asset(ref.picture, "image");
+      if (ref.voice) asset(ref.voice, "audio");
       library.set(who, { ...ref, locked: true, lookOverride: undefined });
     }
     if (person.source) library.delete(who);
@@ -97,6 +102,8 @@ export async function save(script: Script) {
       revision: 0, videoRequests: { queued: 0, reused: 0 },
     });
   }
+  for (const prop of script.objects) if (prop.image)
+    library.set(prop.name, { picture: (await importAsset(prop.image, true)).id, locked: true });
   const refs = [...library];
   const planId = (script.backend === "cloud" ? "c" : "l") +
     hash([script, refs, process.env.DRAMA_INSTANCE, ...casting]).slice(0, 24);

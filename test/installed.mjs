@@ -15,7 +15,7 @@ assert(!existsSync(join(project, "node_modules", "onnxruntime-node")));
 const { apply } = await import(pathToFileURL(join(plugin, metadata.main)));
 const tools = new Map();
 apply({ tools: { register(definition) { tools.set(definition.name, definition); } } });
-assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaProduce", "dramaSetup", "dramaStatus"]);
+assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaPreflight", "dramaProduce", "dramaRehearse", "dramaSetup", "dramaStatus"]);
 const result = JSON.parse(execFileSync(process.execPath, [join(plugin, "lib", "runner.js"), "dramaStatus"], {
   cwd: project, input: '{"input":{}}', encoding: "utf8",
   env: { ...process.env, DRAMA_HOME: join(project, "data") },
@@ -23,4 +23,21 @@ const result = JSON.parse(execFileSync(process.execPath, [join(plugin, "lib", "r
 assert.equal(result.runtimeReady, true, JSON.stringify(result));
 assert.equal(result.version, manifest.version);
 assert.equal(result.submitted, false);
+// Cross-platform smoke test of the built runner without any H3 connection or model download.
+const invoke = (action, input, video) => JSON.parse(execFileSync(process.execPath,
+  [join(plugin, "lib", "runner.js"), action], {
+    cwd: project, input: JSON.stringify({ input, video }), encoding: "utf8",
+    env: { ...process.env, DRAMA_HOME: join(project, "data") },
+  }));
+const script = { title: "试演", style: "夜色", cast: [], retakes: 0,
+  episodes: [{ number: 1, title: "测试", shots: [{ seconds: 4, visual: "月光" }] }] };
+const video = { instance: "drama0123456789abcdef", host: "http://127.0.0.1:1", model: "MiniMax-H3" };
+const board = invoke("dramaRehearse", { script });
+assert.match(readFileSync(board.page, "utf8"), /月光/);
+const { planId } = invoke("dramaPlan", script, video);
+const pre = invoke("dramaPreflight", { planId }, video);
+assert.equal(pre.maxVideoRequests, 1);
+assert.equal(pre.submitted, false);
+assert.match(readFileSync(pre.sheet, "utf8"), /月光/);
+assert.deepEqual(invoke("dramaProduce", { planId }, video), pre);
 console.log("PASS", manifest.name, manifest.version, process.platform, process.arch);

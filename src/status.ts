@@ -39,10 +39,12 @@ export function summary(id: string) {
   return {
     planId: id, title: series.script.title, videoProvider: series.script.videoProvider, videoModel: series.script.videoModel,
     quality: series.script.quality ?? "light", active, phase: series.phase, error: series.error,
+    revision: series.revision,
     references: Object.fromEntries(series.refs),
+    objects: series.script.objects.map(({ name, look }) => ({ name, look, ...preview(new Map(series.refs).get(name)) })),
     cast: series.script.cast.flatMap((person, i) => {
       const ref = series.refs.find(([who]) => who === person.name)?.[1];
-      return ref?.picture ? [{ who: person.name, actorId: id + "_" + (i + 1), ...preview(ref) }] : [];
+      return ref?.picture || ref?.voice ? [{ who: person.name, actorId: id + "_" + (i + 1), ...preview(ref) }] : [];
     }),
     casting: { mode: series.script.casting ?? "auto", gallery: series.gallery, items: series.casting?.map((c) => ({
       who: c.who, studio: c.studio, revision: c.revision, approved: !!c.approved,
@@ -62,6 +64,7 @@ export function summary(id: string) {
       return {
         number: story.number, title: story.title, state, shots: story.shots.length, completed: p?.takes.length ?? 0,
         videoRequests: p?.videoRequests,
+        takes: ordered?.map(({ index, take }) => ({ shot: index + 1, jobId: take.jobId })),
         shootOrder: p?.order?.map((i) => i + 1),
         ...progress(p?.video ? undefined : entry, active),
         video, seconds: p?.duration, ...(p?.exportJob && video ? outputPaths(getJob(p.exportJob).dir) : {}),

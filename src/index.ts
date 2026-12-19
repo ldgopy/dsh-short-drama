@@ -45,6 +45,20 @@ export function apply(ctx: Context) {
       output: { schema: { type: "string" }, render: (_, text) => [{ type: "text", text }] },
       async execute(args, exec) {
         exec.signal.throwIfAborted();
+        const checkImage = async (file: string, imageOnly = true) => {
+          validatePath(file, imageOnly);
+          if ((await ctx.fs.lstat(file))?.type !== "file") throw Error("请选择 Harness 可读取的本机普通文件 " + file);
+        };
+        if (action === "dramaRehearse") {
+          const input = actions.dramaRehearse.parse(args);
+          for (const still of input.stills ?? []) await checkImage(still.image);
+          const video = input.planId ? await resolveVideo(ctx, action, { planId: input.planId }) : undefined;
+          return invoke(action, input, video, exec.signal);
+        }
+        if (action === "dramaPreflight" || (action === "dramaProduce" && !actions.dramaProduce.parse(args).confirmation)) {
+          const input = actions.dramaPreflight.parse(args);
+          return invoke("dramaPreflight", input, await resolveVideo(ctx, "dramaPreflight", input), exec.signal);
+        }
         if (action === "dramaStatus") {
           const { planId, library } = actions.dramaStatus.parse(args);
           if (!planId) {
@@ -59,12 +73,10 @@ export function apply(ctx: Context) {
         }
         if (action === "dramaPlan") {
           const input = actions.dramaPlan.parse(args);
+          for (const prop of input.objects) if (prop.image) await checkImage(prop.image);
           for (const actor of input.cast) {
-            for (const file of [actor.source, ...(actor.outfits?.map((o) => o.image) ?? [])]) {
-              if (!file) continue;
-              validatePath(file);
-              if ((await ctx.fs.lstat(file))?.type !== "file") throw Error("请选择 Harness 可读取的本机普通文件 " + file);
-            }
+            if (actor.source) await checkImage(actor.source, false);
+            for (const outfit of actor.outfits ?? []) if (outfit.image) await checkImage(outfit.image);
           }
           return invoke(action, input, await resolveVideo(ctx, action, input), exec.signal);
         }
@@ -73,7 +85,7 @@ export function apply(ctx: Context) {
         const video = "planId" in input ? await resolveVideo(ctx, action, input) : undefined;
         const task = "planId" in input ? {
           label: "短剧制作 " + input.planId,
-          completed: "请用 dramaStatus 查看定妆状态或导出结果 " + input.planId,
+          completed: "请用 dramaStatus 查看定妆、待确认的新参考或导出结果 " + input.planId,
           cancelled: "停止后续镜头。已提交的素材仍会就绪，可用原计划续作。",
           response: { planId: input.planId },
         } : {

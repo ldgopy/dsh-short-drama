@@ -1,4 +1,6 @@
 import { createWriteStream, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { asset, probe } from "./media.ts";
 import { remoteId, type Shot } from "./spec.ts";
@@ -31,6 +33,13 @@ async function request(path: string, payload?: unknown) {
   }
   return response;
 }
+function encodeReference(file: string) {
+  const bytes = readFileSync(file);
+  const checksum = /^media([a-f0-9]{64})\./.exec(basename(file))?.[1];
+  if (checksum && createHash("sha256").update(bytes).digest("hex") !== checksum)
+    throw Error("参考素材内容与已确认版本不符，已停止上传");
+  return bytes.toString("base64");
+}
 export function parameters(shot: Shot, encode = false) {
   const g = shot.generate!;
   const audio = g.dialogueAudio ? [g.dialogueAudio] : g.voices;
@@ -45,7 +54,7 @@ export function parameters(shot: Shot, encode = false) {
       return {
         type: item.mime.split("/")[0],
         role: "reference",
-        uri: encode ? "data:" + item.mime + ";base64," + readFileSync(item.file).toString("base64") : item.file,
+        uri: encode ? "data:" + item.mime + ";base64," + encodeReference(item.file) : item.file,
       };
     },
   );

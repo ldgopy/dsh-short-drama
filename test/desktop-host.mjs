@@ -57,7 +57,7 @@ async function verify() {
     setup: async (scope) => { await ctx.agentPresets.mount(scope, agentPreset); },
   });
   const visible = ctx.tools.getAll(agent).map((tool) => tool.name);
-  for (const name of ["dramaPlan", "dramaProduce", "dramaStatus", "dramaSetup"]) assert(visible.includes(name), name);
+  for (const name of ["dramaPlan", "dramaPreflight", "dramaProduce", "dramaRehearse", "dramaStatus", "dramaSetup"]) assert(visible.includes(name), name);
   const timeout = phase === "download" ? 840000 : 150000;
   const exec = { agent, signal: AbortSignal.timeout(timeout + 30000), callId: "test-call", rootCallId: "test-root" };
   const call = async (name, args) => JSON.parse(await ctx.tools.get(name, agent).execute(args, exec));
@@ -95,7 +95,12 @@ async function verify() {
     assert.deepEqual(imported.casting.requiresApproval, ["甲"]);
     assert.equal(imported.submitted, false);
   }
-  const job = await call("dramaProduce", args);
+  const rehearsal = await call("dramaRehearse", args);
+  assert.match(readFileSync(rehearsal.page, "utf8"), /树叶飘落/);
+  const checkList = await call("dramaPreflight", args);
+  assert.equal(checkList.maxVideoRequests, 1);
+  assert.equal((await call("dramaProduce", args)).confirmation, checkList.confirmation);
+  const job = await call("dramaProduce", checkList.produceArgs);
   const outcome = await ctx.jobs.wait(job.jobId, timeout, agent.id);
   if (phase === "restart") {
     assert.equal(outcome.status, "failed");
@@ -111,7 +116,9 @@ async function verify() {
   assert.equal(report.decoded, true);
   assert.deepEqual([report.width, report.height, report.frameCount], [720, 1280, 144]);
   assert.equal(episode.videoRequests.queued, 1);
-  const replay = await call("dramaProduce", args);
+  const done = await call("dramaPreflight", args);
+  assert.equal(done.maxVideoRequests, 0);
+  const replay = await call("dramaProduce", done.produceArgs);
   assert.equal((await ctx.jobs.wait(replay.jobId, 30000, agent.id)).status, "completed");
   // Check actual worker exit after the idle grace period, including release of Windows handles.
   const data = join(process.env.DRAMA_HOME, "data");
