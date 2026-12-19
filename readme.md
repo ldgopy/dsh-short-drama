@@ -6,9 +6,9 @@
 
 **在 DeepSeek Harness 里规划分镜，用 MiniMax H3 拍成连续短剧。**
 
-[![《旧巷来信》第一集《邮戳》成片预览。左右两镜同步播放，中间是片头。](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.webp)](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4)
+[![《旧巷来信》第一集《邮戳》成片预览。左右两镜同步播放，中间是片头。](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.webp)](https://cdn.jsdelivr.net/gh/ldgopy/dsh-short-drama@0c1400f52514cfdb88325e0a64b87bb6220b09b5/docs/demo/postmark.mp4)
 
-**《旧巷来信》第一集 · 邮戳**　[有声成片（15 秒，MP4）](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4) · [安装插件](#快速安装) · [试拍两镜](#试拍两镜)
+**《旧巷来信》第一集 · 邮戳**　[播放有声成片（15 秒）](https://cdn.jsdelivr.net/gh/ldgopy/dsh-short-drama@0c1400f52514cfdb88325e0a64b87bb6220b09b5/docs/demo/postmark.mp4) · [下载 MP4](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4) · [安装插件](#快速安装) · [试拍两镜](#试拍两镜)
 
 </div>
 

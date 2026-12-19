@@ -6,9 +6,9 @@
 
 **Plan shots in DeepSeek Harness and film a short drama series with MiniMax H3.**
 
-[![Two shots from The Postmark play side by side with the episode title card between them.](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.webp)](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4)
+[![Two shots from The Postmark play side by side with the episode title card between them.](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.webp)](https://cdn.jsdelivr.net/gh/ldgopy/dsh-short-drama@0c1400f52514cfdb88325e0a64b87bb6220b09b5/docs/demo/postmark.mp4)
 
-**Letters from the Alley · Episode 1 · The Postmark** · [Watch with sound (15 s, MP4)](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4) · [Install](#quick-start) · [Try two shots](#try-two-shots)
+**Letters from the Alley · Episode 1 · The Postmark** · [Watch with sound (15 s)](https://cdn.jsdelivr.net/gh/ldgopy/dsh-short-drama@0c1400f52514cfdb88325e0a64b87bb6220b09b5/docs/demo/postmark.mp4) · [Download MP4](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4) · [Install](#quick-start) · [Try two shots](#try-two-shots)
 
 </div>
 
