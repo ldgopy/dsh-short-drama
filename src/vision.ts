@@ -44,7 +44,7 @@ async function infer(name: string, { pixels, width, height }: Frame) {
   const output = await model.run({ [model.inputNames[0]]: new Tensor("float32", tensor, [1, 3, height, width]) });
   return { first: output[model.outputNames[0]], vector: (key: string) => output[key].data as Float32Array };
 }
-function cosine(a: Float32Array, b: Float32Array) {
+export function cosine(a: Float32Array, b: Float32Array) {
   let aa = 0,
     ab = 0,
     bb = 0;
@@ -111,8 +111,8 @@ async function faces(frame: Frame, compare = true) {
     }
   }
   const seen: number[][] = [];
-  const result: { vector: Float32Array; angle: "front" | "left" | "right"; x: number; y: number; eyeWidth: number }[] = [];
-  for (const { points } of candidates.sort((a, b) => b.score - a.score)) {
+  const result: { vector: Float32Array; angle: "front" | "left" | "right"; x: number; y: number; eyeWidth: number; confidence: number }[] = [];
+  for (const { points, score } of candidates.sort((a, b) => b.score - a.score)) {
     const [x, y] = points[2];
     if (Math.hypot(points[0][0] - points[1][0], points[0][1] - points[1][1]) < 13) continue;
     if (seen.some(([u, v]) => Math.hypot(u - x, v - y) < 20 * ratio)) continue;
@@ -121,7 +121,7 @@ async function faces(frame: Frame, compare = true) {
     const yaw = ((x - points[0][0]) * dx + (y - points[0][1]) * dy) / (dx * dx + dy * dy) - 0.5;
     const angle = yaw < -0.18 ? "left" : yaw > 0.18 ? "right" : "front";
     const vector = compare ? (await infer("faceMatch", align(frame, points))).first.data as Float32Array : new Float32Array(0);
-    result.push({ vector, angle, x, y, eyeWidth: Math.hypot(dx, dy) });
+    result.push({ vector, angle, x, y, eyeWidth: Math.hypot(dx, dy), confidence: score });
     if (result.length >= 5) break;
   }
   return result;
@@ -213,6 +213,52 @@ async function subtitles(frame: Frame, dialogue: string, variant: string) {
 }
 type Face = Awaited<ReturnType<typeof faces>>[number];
 
+// 在五官附近测量拉普拉斯方差，避免背景纹理主导清晰度。置信度和边界余量只作为遮挡的近似指标。
+function portraitQuality(frame: Frame, face: Face) {
+  const { width, height, pixels } = frame;
+  const { x, y, eyeWidth: w } = face;
+  const gray = (i: number) => (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) / 4;
+  let sum = 0, squared = 0, count = 0, exposed = 0;
+  for (let v = Math.max(1, Math.floor(y - w)); v < Math.min(height - 1, y + w); v++) {
+    for (let u = Math.max(1, Math.floor(x - w)); u < Math.min(width - 1, x + w); u++) {
+      const i = (v * width + u) * 3;
+      const light = gray(i);
+      if (light > 24 && light < 236) exposed++;
+      const lap = 4 * light - gray(i - 3) - gray(i + 3) - gray(i - 3 * width) - gray(i + 3 * width);
+      sum += lap;
+      squared += lap * lap;
+      count++;
+    }
+  }
+  if (!count) return 0;
+  const sharpness = Math.sqrt(Math.max(0, squared / count - (sum / count) ** 2));
+  const border = Math.max(0, Math.min(1, Math.min(x, width - x, y, height - y) / (w * 1.6)));
+  return 25 * Math.min(1, sharpness / 18) + (face.angle === "front" ? 15 : 0) +
+    15 * Math.min(1, w / 70) + 10 * border * face.confidence + 10 * exposed / count;
+}
+
+// 身份向量只存在于内存，质检记录仅保存分数。选支持帧最多的身份，防止清晰的单帧换脸胜出。
+export function rankPortraits(samples: { vector: Float32Array; quality: number }[]) {
+  const ranks = samples.map(({ vector, quality }) => {
+    const support = samples.filter((s) => cosine(vector, s.vector) >= 0.36).length;
+    return { support, score: +(quality + 25 * support / samples.length).toFixed(2) };
+  });
+  const best = ranks.reduce((index, r, i) => r.support > ranks[index].support ||
+    (r.support === ranks[index].support && r.score > ranks[index].score) ? i : index, 0);
+  return ranks.map((r, i) => cosine(samples[best].vector, samples[i].vector) >= 0.36 ? r.score : 0);
+}
+
+// 仅在整张脸位于字幕上方时允许裁头像，坐标映射回原片，再复检导出的图。
+function headCrop(frame: Frame, face: Face, topRatio: number) {
+  const { x, y, eyeWidth: w } = face;
+  const left = Math.max(0, x - w * 2.1), right = Math.min(frame.width, x + w * 2.1);
+  const top = Math.max(0, y - w * 2.8);
+  const bottom = Math.min(frame.height * topRatio - 6, y + w * 2);
+  if (bottom < y + 1.2 * w || y - top < w || right - left < 2.4 * w) return;
+  return [left / frame.width, top / frame.height, (right - left) / frame.width,
+    (bottom - top) / frame.height] as const;
+}
+
 function clothes(frame: Frame, face: Face) {
   const top = Math.floor(face.y + face.eyeWidth * 1.8);
   const left = Math.max(0, Math.floor(face.x - face.eyeWidth * 2.2));
@@ -244,7 +290,7 @@ export async function analyzeFrames(file: string, shot: Shot) {
     height = Math.min(1152, Math.max(256, Math.round((width * info.height) / info.width / 32) * 32));
   const n = width * height * 3;
   const high = shot.quality === "high";
-  const count = Math.min(36, Math.max(3, Math.ceil(info.duration * (high ? 2 : shot.dialogue?.length ? 1.5 : 1))));
+  const count = Math.min(36, Math.max(3, Math.ceil(info.duration * (shot.portrait ? 4 : high ? 2 : shot.dialogue?.length ? 1.5 : 1))));
   const frames = await ffmpeg([
     "-i",
     file,
@@ -263,23 +309,32 @@ export async function analyzeFrames(file: string, shot: Shot) {
     .replace(/[^\p{L}\p{N}]/gu, "")
     .toLowerCase();
   const results = [];
+  const samples: { index: number; vector: Float32Array; quality: number }[] = [];
   for (let i = 0; i < frames.length / n; i++) {
     const frame = { pixels: frames.subarray(i * n, (i + 1) * n), width, height };
     const [matches, text] = await Promise.all([
-      faces(frame, shot.people.length > 0),
+      faces(frame, shot.portrait || shot.people.length > 0),
       subtitles(frame, dialogue, high ? "small" : "tiny"),
     ]);
+    const crop = matches.length === 1 ? headCrop(frame, matches[0], Math.min(1, ...text.map((t) => t.topRatio))) : undefined;
+    if (matches.length === 1 && (!text.length || crop) && matches[0].vector.length)
+      samples.push({ index: i, vector: matches[0].vector, quality: portraitQuality(frame, matches[0]) });
     const characters: Record<string, number | null> = {};
     let costume: number | undefined;
     for (const key of shot.people) {
       const refs: Face[] = [];
+      const outfitId = shot.costumes && Object.hasOwn(shot.costumes, key) ? shot.costumes[key] : key;
       for (const id of [key, ...(high ? shot.faceRefs[key] ?? [] : [])]) {
-        const ref = await referenceFace(id, high && id === key);
+        const ref = await referenceFace(id, high && id === outfitId);
         if (ref) refs.push(ref);
       }
       characters[key] = refs.length && matches.length
         ? Math.max(...matches.flatMap((m) => refs.map((ref) => cosine(ref.vector, m.vector)))) : null;
-      const outfit = outfits.get(key);
+      if (high && outfitId && !outfits.has(outfitId) && outfitId !== key) {
+        const face = await referenceFace(outfitId, true);
+        if (!face) outfits.set(outfitId, await feature(sharp(asset(outfitId, "image").file), true));
+      }
+      const outfit = outfitId && outfits.get(outfitId);
       if (high && outfit && shot.people.length === 1 && matches.length === 1 && (characters[key] ?? 0) >= 0.36) {
         const current = await clothes(frame, matches[0]);
         if (current) costume = cosine(outfit, current);
@@ -304,6 +359,8 @@ export async function analyzeFrames(file: string, shot: Shot) {
       objects[p.image] = cosine(props.get(key)!, current);
     }
     results.push({
+      headCrop: crop,
+      portraitScore: undefined as number | undefined,
       at: +(((i + 0.5) * info.duration) / count).toFixed(2),
       faceCount: matches.length,
       angle: matches.length === 1 ? matches[0].angle : undefined,
@@ -313,6 +370,8 @@ export async function analyzeFrames(file: string, shot: Shot) {
       text,
     });
   }
+  const ranks = rankPortraits(samples);
+  for (const [i, sample] of samples.entries()) results[sample.index].portraitScore = ranks[i];
   // 白字叠在地图等复杂背景上时容易漏检。多帧确认字幕位置后，仅复读该行，且必须命中剧本。
   const bands = results.flatMap((f) => f.text.filter((t) => t.reason === "原片内嵌字幕" && t.confidence >= 0.9 &&
     t.text.length >= 4 && Math.abs(t.center - 0.5) < 0.08 && t.topRatio > 0.62).map((t) => t.topRatio)).sort((a, b) => a - b);
@@ -331,6 +390,7 @@ export async function analyzeFrames(file: string, shot: Shot) {
       const match = { ...line, reason: "原片内嵌字幕", topRatio: band, center: 0.5 };
       if (prior) Object.assign(prior, match);
       else frame.text.push(match);
+      if (frame.headCrop && frame.headCrop[1] + frame.headCrop[3] >= band - 0.01) frame.headCrop = undefined;
     }
   }
   const flags = new Set<string>();

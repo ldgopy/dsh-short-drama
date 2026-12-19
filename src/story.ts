@@ -1,14 +1,61 @@
 import { corrupted, hash } from "./content.ts";
 import { shotSpec, unique } from "./spec.ts";
-import type { Script, Story } from "./contract.ts";
+import type { Scene, Script, Story } from "./contract.ts";
 
 export type Reference = {
   picture?: string;
   angles?: Partial<Record<"front" | "left" | "right", string>>;
   voice?: string;
   samples?: string[];
+  locked?: boolean;
+  outfits?: { name: string; look: string; image: string }[];
+  lookOverride?: string;
 };
 export type Library = Map<string, Reference>;
+
+export function wardrobe(script: Script, shot: Scene, who: string) {
+  const outfits = script.cast.find((person) => person.name === who)?.outfits;
+  const choice = shot.outfits?.find((o) => o.who === who);
+  return choice ? outfits?.find((o) => o.name === choice.name) : outfits?.[0];
+}
+
+export function portraitScene(shot: Scene) {
+  return shot.people.length === 1 && (shot.portrait ?? !/背影|背对|遮脸|蒙面|远景|剪影|背面|不露脸/.test(shot.visual));
+}
+
+// 仅提前拍独立镜头。原镜号决定种子、接戏来源和最终剪辑位置。
+export function shootOrder(script: Script, story: Story, refs: Library) {
+  const order: number[] = [];
+  const planned = new Set<number>();
+  const known = new Set([...refs].filter(([, r]) => r.picture).map(([who]) => who));
+  const add = (i: number) => {
+    order.push(i);
+    planned.add(i);
+    const s = story.shots[i];
+    if (portraitScene(s)) known.add(s.people[0]);
+    if (!s.people.length && s.objects.length === 1) known.add(s.objects[0]);
+  };
+  for (const [i, s] of story.shots.entries()) {
+    if (planned.has(i)) continue;
+    if ((script.casting ?? "auto") === "auto" && !portraitScene(s)) {
+      for (const who of s.people) {
+        if (known.has(who)) continue;
+        const choices = story.shots.flatMap((c, j) => {
+          if (j <= i || planned.has(j) || !portraitScene(c) || c.people[0] !== who || c.followPrevious ||
+            c.objects.some((obj) => !known.has(obj)) || c.lines.some((line) => line.who !== who) ||
+            wardrobe(script, c, who)?.name !== wardrobe(script, s, who)?.name) return [];
+          const score = (c.portrait ? 10 : 0) + (/正面|正脸/.test(c.visual) ? 4 : 0) +
+            (/近景|特写|半身/.test(c.visual) ? 2 : 0) + Number(c.lines.length > 0);
+          return [{ j, score }];
+        });
+        const best = choices.sort((a, b) => b.score - a.score)[0];
+        if (best) add(best.j);
+      }
+    }
+    add(i);
+  }
+  return order;
+}
 
 export function validate(script: Script) {
   const names = [...script.cast, ...script.objects].map((entry) => entry.name);
@@ -17,7 +64,10 @@ export function validate(script: Script) {
   const cast = new Set(script.cast.map((person) => person.name));
   const objects = new Set(script.objects.map((item) => item.name));
   const notes = [];
-  const seen = new Set<string>();
+  for (const person of script.cast) {
+    unique(person.outfits ?? [], (o) => o.name);
+    if (person.actorId && person.source) throw Error(person.name + " 不能同时指定演员和导入人像");
+  }
   if (corrupted(JSON.stringify(script)) || /<(Picture|Audio|Video)\s*\d+>/i.test(JSON.stringify(script)))
     throw Error("请清理剧本乱码或手写的素材标签，引用由插件生成");
   for (const story of script.episodes) {
@@ -30,10 +80,11 @@ export function validate(script: Script) {
         throw Error(prefix + " 超过单镜 3 个音色或 9 张参考图的上限");
       for (const role of [...shot.people, ...speakers]) if (!cast.has(role)) throw Error(prefix + " 未声明角色 " + role);
       for (const item of shot.objects) if (!objects.has(item)) throw Error(prefix + " 未声明场景或道具 " + item);
-      for (const who of shot.people) {
-        if (!seen.has(who) && shot.people.length > 1) notes.push(prefix + " " + who + " 首次多人同框，建议先安排单人近景");
-        if (shot.people.length === 1) seen.add(who);
-      }
+      if (shot.portrait && (shot.people.length !== 1 || shot.followPrevious))
+        throw Error(prefix + " 提前定妆需要独立单人镜头");
+      unique(shot.outfits ?? [], (o) => o.who);
+      for (const o of shot.outfits ?? []) if (!shot.people.includes(o.who) || !wardrobe(script, shot, o.who))
+        throw Error(prefix + " 角色未出镜或未声明该套服装 " + o.who + " " + o.name);
       if (shot.lines.reduce((sum, line) => sum + line.text.replace(/[^\p{L}\p{N}]/gu, "").length, 0) > (shot.seconds - 0.5) * 4)
         notes.push(prefix + " 台词可能超时，请考虑拆镜");
       if (shot.lines.some((line) => !/[\p{L}\p{N}]/u.test(line.text))) throw Error(prefix + " 台词缺少可识别内容");
@@ -48,6 +99,33 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
   const images: string[] = [], voices: string[] = [];
   const people: string[] = [], props: { image: string }[] = [];
   const faceRefs: Record<string, string[]> = {};
+  const costumes: Record<string, string | null> = {};
+  // 先给每个主图、场景和接戏末帧留位置，再按轮次给角色分配服装和侧脸。
+  const extra = new Map<string, { id: string; label: string }[]>();
+  let remaining = 9 - Number(!!anchor) - [...shot.people, ...shot.objects].filter((n) => refs.get(n)?.picture).length;
+  const candidates = shot.people.map((who) => {
+    const ref = refs.get(who);
+    const outfit = wardrobe(script, shot, who);
+    const clothes = ref?.outfits?.find((o) => o.name === outfit?.name && o.look === outfit.look)?.image;
+    if (outfit && ref?.picture) costumes[ref.picture] = clothes ?? null;
+    const sides = /右侧|向右/.test(shot.visual) ? ["right", "left"] as const : ["left", "right"] as const;
+    const seen = new Set([ref?.picture]);
+    return [{ id: clothes, label: "服装" }, { id: ref?.angles?.front, label: "正脸" },
+      ...sides.map((side) => ({ id: ref?.angles?.[side], label: side === "left" ? "左侧脸" : "右侧脸" }))]
+      .flatMap(({ id, label }) => {
+        if (!id || seen.has(id)) return [];
+        seen.add(id);
+        return [{ id, label }];
+      });
+  });
+  for (let round = 0; round < 4 && remaining > 0; round++) {
+    for (const [i, who] of shot.people.entries()) {
+      const item = candidates[i][round];
+      if (!item || !remaining) continue;
+      extra.set(who, [...(extra.get(who) ?? []), item]);
+      remaining--;
+    }
+  }
   const hints = ["竖屏短剧，" + script.style];
   for (const who of new Set([...shot.people, ...speakers])) {
     const role = script.cast.find((person) => person.name === who)!;
@@ -57,7 +135,11 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
       if (ref?.picture) people.push(ref.picture);
       if (ref?.picture && script.quality === "high" && ref.angles)
         faceRefs[ref.picture] = Object.values(ref.angles).filter((id) => id !== ref.picture);
-      hints.push(tag + who + "，" + role.look);
+      const outfit = wardrobe(script, shot, who);
+      const details = extra.get(who)?.map(({ id, label }) => "<Picture " + images.push(id) + ">仅参考" + who + "的" + label);
+      const look = ref?.lookOverride ?? role.look;
+      hints.push([tag + who + "，" + look, ...(details ?? []),
+        ...(outfit ? [who + "的人像仅固定五官和发型，本镜穿" + outfit.name + "，" + outfit.look] : [])].join("。"));
     }
     if (speakers.includes(who)) {
       const tag = ref?.voice ? "<Audio " + voices.push(ref.voice) + ">仅参考音色，" : "";
@@ -102,6 +184,8 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
     quality: script.quality,
     anchor,
     faceRefs,
+    costumes: Object.keys(costumes).length ? costumes : undefined,
+    portrait: portraitScene(shot) && (!people.length || shot.portrait) ? true : undefined,
     speakers: shot.lines.map(({ who }) => {
       const ref = refs.get(who);
       return { who, voices: ref?.voice ? [ref.voice, ...ref.samples ?? []] : [] };

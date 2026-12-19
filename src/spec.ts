@@ -37,6 +37,8 @@ export const shotSpec = z
     anchor: name.optional(),
     speakers: z.array(z.strictObject({ who: text, voices: z.array(name).max(3) })).max(100).default([]),
     faceRefs: z.record(name, z.array(name).max(3)).default({}),
+    costumes: z.record(name, name.nullable()).optional(),
+    portrait: z.boolean().optional(),
     people: z.array(name).max(8).default([]).describe("要比对的角色参考图素材名"),
     props: z
       .array(z.strictObject({ image: name, region: crop.optional() }))

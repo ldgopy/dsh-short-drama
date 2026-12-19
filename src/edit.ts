@@ -4,11 +4,10 @@ import { draftEpisode } from "./draft.ts";
 import { getJob } from "./jobs.ts";
 import { hash } from "./content.ts";
 import { extract } from "./media.ts";
-import type { Quality } from "./resources.ts";
 import { captionPolicy, normalize, readReviews, sameReading, type Report } from "./dialogue.ts";
 import { episode, type Span } from "./spec.ts";
 import type { Scene, Script, Story } from "./contract.ts";
-import type { Library } from "./story.ts";
+import { portraitScene, wardrobe, type Library, type Reference } from "./story.ts";
 
 export type Take = {
   jobId: number;
@@ -27,9 +26,11 @@ export function source(jobId: number) {
   return { report, file: tasks[0].file };
 }
 
-function portraits(report: Report) {
-  return report.frames.filter((f) => f.faceCount === 1 && !f.text.length)
-    .sort((a, b) => Number(b.angle === "front") - Number(a.angle === "front") || Math.abs(a.at - report.frames.at(-1)!.at / 2) - Math.abs(b.at - report.frames.at(-1)!.at / 2));
+function portraits(report: Pick<Report, "frames">) {
+  return report.frames.filter((f) => f.faceCount === 1 && (!f.text.length || f.headCrop) && f.portraitScore !== 0)
+    .sort((a, b) => (b.portraitScore ?? 0) - (a.portraitScore ?? 0) ||
+      Number(b.angle === "front") - Number(a.angle === "front") ||
+      Math.abs(a.at - report.frames.at(-1)!.at / 2) - Math.abs(b.at - report.frames.at(-1)!.at / 2));
 }
 
 function possibleMisread(s: Report["speech"][number]) {
@@ -61,7 +62,7 @@ export async function evaluate(jobId: number, scene: Scene, refs: Library, needs
     if (risky.length) issue("疑似错读 " + risky.map((s) => s.caption).join("、"), 12 * risky.length);
     else issue("同音字待复听", 2, false);
   }
-  if (scene.people.length === 1 && !refs.get(scene.people[0])?.picture && !portraits(report).length)
+  if (portraitScene(scene) && !refs.get(scene.people[0])?.picture && !portraits(report).length)
     issue("未提取到干净的单人正面参考", 15, needsPortrait || !report.frames.some((f) => f.faceCount === 1));
   for (const flag of report.flags) {
     if (/相似度低|外观可能变化|未检出人脸/.test(flag)) issue(flag, flag.includes("参考图未检出") ? 0 : 25);
@@ -146,37 +147,51 @@ export async function previousFrame(take: Take) {
   return image.name;
 }
 
-export async function capture(scene: Scene, take: Take, refs: Library, quality: Quality = "light") {
+export async function selectPortraits(file: string, report: Pick<Report, "frames">, current: Reference = {},
+  outfit?: { name: string; look: string }) {
+  const { referenceFace, cosine } = await import("./vision.ts");
+  const angles = { ...current.angles };
+  const outfits = [...current.outfits ?? []];
+  let picture = current.picture;
+  let primary = picture && await referenceFace(picture);
+  // 主图一旦锁定即不可由后续镜头覆盖，所有角度均与原始主图比对。
+  if (picture && !primary) return current;
+  let needClothes = outfit && !outfits.some((o) => o.name === outfit.name && o.look === outfit.look);
+  let checked = 0;
+  for (const frame of portraits(report)) {
+    if (picture && (!needClothes || frame.text.length) && frame.angle && angles[frame.angle]) continue;
+    if (current.picture && (frame.characters[current.picture] ?? 0) < 0.38) continue;
+    if (++checked > 8) break;
+    const crop = frame.text.length || outfit ? frame.headCrop : undefined;
+    const image = await extract(file, "ref" + hash([file, frame.at, crop]).slice(0, 16) + "Portrait", "image", frame.at, undefined, crop);
+    const face = await referenceFace(image.name);
+    if (!face || (primary && cosine(primary.vector, face.vector) < 0.38)) continue;
+    if (!picture) {
+      picture = image.name;
+      primary = face;
+    }
+    angles[face.angle] ??= image.name;
+    if (outfit && needClothes && !frame.text.length) {
+      const full = crop ? await extract(file, "ref" + hash([file, frame.at]).slice(0, 16) + "Outfit", "image", frame.at) : image;
+      outfits.push({ name: outfit.name, look: outfit.look, image: full.name });
+      needClothes = false;
+    }
+    if (angles.left && angles.right && angles.front && !needClothes) break;
+  }
+  return picture ? { ...current, picture, locked: true, angles, outfits: outfits.length ? outfits : undefined } : current;
+}
+
+export async function capture(scene: Scene, take: Take, refs: Library, script: Script) {
   const { report, file } = source(take.jobId);
   const id = (at: number, duration?: number) => "ref" + hash([file, at, duration]).slice(0, 16);
   const who = scene.people[0];
-  if (scene.people.length === 1) {
-    const { referenceFace } = await import("./vision.ts");
+  if (portraitScene(scene)) {
     const current = refs.get(who);
-    if (!current?.picture || report.flags.includes(current.picture + " 参考图未检出人脸")) {
-      const candidates = portraits(report);
-      for (const frame of candidates.slice(0, 5)) {
-        const image = await extract(file, id(frame.at) + "Portrait", "image", frame.at);
-        const face = await referenceFace(image.name);
-        if (!face) continue;
-        const angles = quality === "high" ? { [face.angle]: image.name } : undefined;
-        refs.set(who, { ...current, picture: image.name, angles });
-        break;
-      }
-      if (candidates.length && refs.get(who)?.picture === current?.picture)
-        take.problems.push(who + " 参考图人脸复检失败，后续继续提取");
-    } else if (quality === "high" && !report.flags.some((s) => /角色相似度低|角色外观可能变化/.test(s))) {
-      const key = current.picture;
-      const angles = { ...current.angles };
-      const candidates = report.frames.filter((f) => f.angle && !f.text.length && (f.characters[key] ?? 0) >= 0.38);
-      candidates.sort((a, b) => b.characters[key]! - a.characters[key]!);
-      for (const f of candidates) {
-        if (!f.angle || angles[f.angle]) continue;
-        const image = await extract(file, id(f.at) + "Angle" + f.angle, "image", f.at);
-        const face = await referenceFace(image.name);
-        if (face && face.angle === f.angle) angles[f.angle] = image.name;
-      }
-      refs.set(who, { ...current, angles });
+    if (!current?.picture || !report.flags.some((s) => /角色相似度低|角色外观可能变化|服装区域相似度低/.test(s))) {
+      const frames = report.frames.filter((f) => take.keep.some(([a, b]) => f.at >= a && f.at < b));
+      const result = await selectPortraits(file, { frames }, current, wardrobe(script, scene, who));
+      if (result.picture) refs.set(who, result);
+      else if (portraits(report).length) take.problems.push(who + " 参考图复检失败，后续继续提取");
     }
   }
   if (!scene.people.length && scene.objects.length === 1 && !refs.get(scene.objects[0])?.picture) {
