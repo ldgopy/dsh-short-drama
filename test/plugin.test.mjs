@@ -47,7 +47,7 @@ test("bundle patch resolves the compiled plugin and serializable input schemas",
   const patch = parse(readFileSync(new URL("../" + manifest.dsh.bundle.patch, import.meta.url), "utf8"));
   assert.deepEqual(patch, [{ insert: [{ id: plugin.name, name: manifest.name }] }]);
   const { tools } = harness();
-  assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaProduce", "dramaSetup", "dramaStatus"]);
+  assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaPreflight", "dramaProduce", "dramaRehearse", "dramaSetup", "dramaStatus"]);
   for (const tool of tools.values()) {
     assert.deepEqual(tool.parameters, JSON.parse(JSON.stringify(tool.parameters)));
     assert.equal(tool.parameters.type, "object");
@@ -99,11 +99,55 @@ test("a GUI with no Node on PATH can save and reopen a legacy-compatible plan wi
   assert.equal(plan.episodes[0].maxVideoRequests, 2);
   assert.equal(plan.submitted, false);
   assert.deepEqual(await call("dramaPlan", story), plan);
-  const progress = await harness().call("dramaStatus", { planId: plan.planId });
+  const input = { planId: plan.planId };
+  const pre = await call("dramaPreflight", input);
+  assert.equal(pre.videoModel, "MiniMax-H3");
+  assert.equal(pre.videoProvider, "drama-test");
+  assert.equal(pre.maxVideoRequests, 2);
+  assert.equal(pre.maxVideoSeconds, 8);
+  assert.equal(pre.submitted, false);
+  assert.match(readFileSync(pre.sheet, "utf8"), /落叶/);
+  assert.deepEqual(await call("dramaProduce", input), pre);
+  assert.notEqual((await call("dramaPreflight", { ...input, stage: "casting" })).confirmation, pre.confirmation);
+  await assert.rejects(call("dramaPreflight", { ...input, episodes: [2] }), /集号/);
+  await assert.rejects(call("dramaPreflight", { ...input, revision: { episode: 1, shots: [{ shot: 1 }] } }), /完整导出/);
+  const table = await harness().call("dramaRehearse", input);
+  assert.equal(table.seconds, 4);
+  assert.equal(table.maxVideoRequests, 0);
+  const progress = await harness().call("dramaStatus", input);
   assert.equal(progress.phase, "已规划");
   assert.equal(progress.active, false);
   assert.equal(progress.episodes[0].state, "未制作");
   await assert.rejects(harness().call("dramaProduce", { planId: plan.planId }), /恢复原计划/);
+});
+
+test("a long preflight reports the whole scope even when the detailed list is truncated", async () => {
+  const { call } = harness({ "drama-test": local });
+  const episode = { ...story.episodes[0], shots: Array.from({ length: 22 }, (_, i) => ({ seconds: 5, visual: "叶子 " + i })) };
+  const { planId } = await call("dramaPlan", { ...story, episodes: [episode], retakes: 0 });
+  const info = await call("dramaPreflight", { planId });
+  assert.equal(info.maxVideoRequests, 22);
+  assert.equal(info.shots.length, 20);
+  assert.equal(info.truncated, true);
+  assert.equal(info.episodes[0].pending.length, 22);
+  assert.match(readFileSync(info.sheet, "utf8"), /第 22 镜/);
+});
+
+test("offline table read needs no provider, never executes script text and flags overlong dialogue", async () => {
+  const { call } = harness();
+  const line = { who: "程", text: "一句很长很长很长很长很长很长很长的台词。" };
+  const script = { title: "雨巷", style: "夜晚", cast: [{ name: "程", look: "戴帽", voice: "低沉" }],
+    episodes: [{ number: 3, title: "等雨", shots: [{ visual: "</script><script>bad()</script>", seconds: 4, lines: [line] }] }] };
+  const result = await call("dramaRehearse", { script, music: "suspense" });
+  const html = readFileSync(result.page, "utf8");
+  assert.equal(result.overrun[0].episode, 3);
+  assert.equal(result.submitted, false);
+  assert.match(html, /localService/);
+  assert.doesNotMatch(html, /<script>bad/);
+  assert.match(html, /value="suspense" selected/);
+  await assert.rejects(call("dramaRehearse", {}), /二选一/);
+  await assert.rejects(call("dramaRehearse", { script, stills: [{ episode: 3, shot: 1, image: "../local.png" }] }), /绝对路径/);
+  await assert.rejects(call("dramaRehearse", { script, episodes: [1] }), /集号/);
 });
 
 test("missing, ambiguous and insecure providers cannot trigger a generation", async () => {

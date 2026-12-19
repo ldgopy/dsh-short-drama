@@ -105,8 +105,9 @@ export async function listActors(ctx: VideoContext, only?: string) {
         json_extract(a.info, '$.file') picture, json_extract(v.info, '$.file') voice
       from dramaPlans d, json_each(d.state, '$.script.cast') c
       join json_each(d.state, '$.refs') r on json_extract(c.value, '$.name') = json_extract(r.value, '$[0]')
-      join assets a on a.name = json_extract(r.value, '$[1].picture')
+      left join assets a on a.name = json_extract(r.value, '$[1].picture')
       left join assets v on v.name = json_extract(r.value, '$[1].voice')
+      where a.name is not null or v.name is not null
       order by d.rowid desc, c.key
     `).all());
   }
@@ -117,7 +118,7 @@ export async function resolveVideo(ctx: VideoContext, action: Action, input: Scr
   const planning = "backend" in input;
   const id = planning ? input.continueFrom : input.planId;
   const prior = id ? await findPlan(ctx, id) : undefined;
-  if (action === "dramaStatus" && prior) return { instance: prior.instance };
+  if ((action === "dramaStatus" || action === "dramaRehearse") && prior) return { instance: prior.instance };
   const backend = planning ? input.backend : input.planId.startsWith("c") ? "cloud" : "local";
   const choices = videoModels(ctx, backend).filter(({ instance, provider, model }) =>
     (!prior || (instance === prior.instance && (prior.provider == null || prior.provider === provider))) &&
@@ -139,7 +140,7 @@ export async function resolveVideo(ctx: VideoContext, action: Action, input: Scr
     input.videoModel = model;
     return { instance };
   }
-  if (apiKeyEnv === undefined) return { instance, host, model };
+  if (action === "dramaPreflight" || apiKeyEnv === undefined) return { instance, host, model };
   const token = (await ctx.credentials.resolve(apiKeyEnv))?.value.trim();
   if (!token || !/^[\x21-\x7e]+$/.test(token)) throw Error("请在 Harness 设置 → 模型中检查 " + provider + " 的 API 密钥");
   return { instance, host, model, token };

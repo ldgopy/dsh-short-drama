@@ -1,4 +1,4 @@
-import { plan, produce, setup, status } from "./contract.ts";
+import { plan, produce, setup, status, rehearse, preflight } from "./contract.ts";
 import { requireMedia, requireNative } from "./runtime.ts";
 import type { Video } from "./video.ts";
 
@@ -21,17 +21,25 @@ async function run() {
     await (await import("./setup.ts")).prepareResources(quality, { installPython: quality === "high" });
     return { quality, localReady: true, submitted: false };
   }
+  if (action === "dramaRehearse" && !video) {
+    process.env.DRAMA_INSTANCE = "";
+    return (await import("./rehearsal.ts")).rehearsal(rehearse.parse(input));
+  }
   if (!video?.instance) throw Error("缺少短剧任务目录标识");
-  if (action === "dramaProduce" && (!video.host || !video.model)) throw Error("缺少 Harness 视频模型配置");
+  if ((action === "dramaProduce" || action === "dramaPreflight") && (!video.host || !video.model))
+    throw Error("缺少 Harness 视频模型配置");
   // 只在本次运行器内设置，后台 worker 沿用启动时的服务快照。
   process.env.DRAMA_INSTANCE = video.instance;
   process.env.DRAMA_VIDEO_URL = video.host ?? "";
   process.env.DRAMA_VIDEO_MODEL = video.model ?? "";
   process.env.DRAMA_VIDEO_TOKEN = video.token ?? "";
   if (action === "dramaPlan") return (await import("./plans.ts")).save(plan.parse(input));
+  if (action === "dramaRehearse") return (await import("./rehearsal.ts")).rehearsal(rehearse.parse(input));
+  if (action === "dramaPreflight") return (await import("./preflight.ts")).preview(preflight.parse(input));
   if (planId) return (await import("./status.ts")).summary(planId);
   if (action === "dramaProduce") {
     const request = produce.parse(input);
+    if (!request.confirmation) return (await import("./preflight.ts")).preview(preflight.parse(input));
     requireMedia();
     requireNative();
     return (await import("./production.ts")).start(request);

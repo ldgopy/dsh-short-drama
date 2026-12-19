@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Short Drama",
-    "description": "Plan episodes, generate shots with an H3 video service and export subtitled videos locally. Run dramaStatus with no arguments to check setup."
+    "description": "Rehearse a script locally, reuse actors, check H3 requests before shooting and reshoot individual shots. Run dramaStatus with no arguments to check setup."
   }
 }

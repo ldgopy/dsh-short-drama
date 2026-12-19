@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync, readdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, statSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { after, test } from "node:test";
 import sharp from "sharp";
+import { execFileSync } from "node:child_process";
 
 const base = resolve(tmpdir());
 const root = mkdtempSync(join(base, "drama-casting-"));
 process.env.DRAMA_HOME = root;
 process.env.DRAMA_INSTANCE = "drama0123456789abcdef";
+process.env.DRAMA_VIDEO_URL = "http://127.0.0.1:1";
+process.env.DRAMA_VIDEO_MODEL = "MiniMax-H3";
 const { plan, produce } = await import("../lib/contract.js");
 const { makeShot, shootOrder, validate } = await import("../lib/story.js");
 const { readPlan, save, playback, writePlan } = await import("../lib/plans.js");
@@ -146,4 +149,47 @@ test("plans freeze local media by content, validate paths and expose only approv
   assert.equal(payload.task, "ref2va");
   assert.match(payload.conditions[0].uri, /^data:image\/jpeg;base64,/);
   assert(!JSON.stringify(payload).includes(root));
+});
+
+test("preflight lists only effective image and voice references in wire order, including a frozen set", async () => {
+  const { preview } = await import("../lib/preflight.js");
+  const { rehearsal } = await import("../lib/rehearsal.js");
+  const { register } = await import("../lib/media.js");
+  const { ffmpegPath } = await import("../lib/runtime.js");
+  const picture = join(root, "场景.png");
+  await sharp({ create: { width: 60, height: 60, channels: 3, background: "#0e55ee" } }).png().toFile(picture);
+  const source = join(root, "voice.wav");
+  execFileSync(ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=330", "-t", "1", source], { windowsHide: true });
+  const sample = await register(undefined, source);
+  const scripts = story([shot(["周岚"], "走到窗前", { lines: [{ who: "周岚", text: "雨停了" }], objects: ["客厅"] })],
+    { objects: [{ name: "客厅", look: "落地窗", image: picture }], retakes: 2 });
+  const saved = await save(scripts);
+  const { planId } = saved;
+  const series = readPlan(planId);
+  const original = summary(planId).objects[0].picture;
+  series.refs.push(["周岚", { voice: sample.name }]);
+  writePlan(planId, series);
+  const info = await preview({ planId });
+  assert.equal(info.maxVideoRequests, 3);
+  assert.equal(info.maxVideoSeconds, 12);
+  assert.deepEqual(info.shots[0].references.map((v) => v.file), [original, sample.file]);
+  assert.match(readFileSync(info.sheet, "utf8"), /<audio/);
+  assert.equal(rehearsal({ planId, music: "off" }).illustrated, 1);
+  const board = rehearsal({ planId, music: "calm", stills: [{ image: picture, episode: 1, shot: 1 }] });
+  assert(!readFileSync(board.page, "utf8").includes("media" + series.refs[0][1].picture.slice(6)));
+  assert.deepEqual(await preview({ planId }), info);
+  const sequel = await save(story(scripts.episodes[0].shots, { continueFrom: planId, objects: [{ name: "客厅", look: "落地窗" }] }));
+  assert.equal(summary(sequel.planId).objects[0].picture, original);
+  assert.deepEqual((await preview({ planId: sequel.planId })).shots[0].references, info.shots[0].references);
+  const narrator = summary(planId).cast[0].actorId;
+  const voiceOnly = await save(story([shot([], "下雨", { lines: [{ who: "旁白", text: "再等一会" }] })],
+    { cast: [{ ...cast[0], name: "旁白", actorId: narrator }] }));
+  assert.equal((await preview({ planId: voiceOnly.planId })).shots[0].references[0].file, sample.file);
+  await assert.rejects(save(story([shot(["周岚"])], { cast: [{ ...roleA, actorId: narrator }] })), /找不到/);
+  const prepared = makeShot(series.script, series.script.episodes[0], 0, 0, new Map(series.refs)).request;
+  assert.deepEqual(parameters(prepared).conditions.map((c) => c.uri), [original, sample.file]);
+  writeFileSync(sample.file, "changed");
+  assert.throws(() => parameters(prepared, true), /已停止上传/);
+  rmSync(original);
+  await assert.rejects(preview({ planId }), /素材缺失/);
 });

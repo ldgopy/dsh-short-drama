@@ -1,29 +1,16 @@
+import { checklist } from "./preflight.ts";
+import { selectStories } from "./revision.ts";
 import { hash } from "./content.ts";
-import { db } from "./storage.ts";
+import { parameters } from "./h3.ts";
+import { cached, orderFor, prepareShot } from "./shoot.ts";
 import { lockPlan, playback, readPlan, writePlan, type Progress, type Series } from "./plans.ts";
 import { prepareCasting, selectedCasting } from "./casting.ts";
-import { host, parameters } from "./h3.ts";
 import { prepareResources } from "./setup.ts";
 import { closeVisionModels } from "./visionModels.ts";
 import { enqueue, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
-import { episode, type Episode } from "./spec.ts";
+import { episode } from "./spec.ts";
 import type { Request, Story } from "./contract.ts";
-import { makeShot, shootOrder } from "./story.ts";
 import { assemble, capture, evaluate, previousFrame } from "./edit.ts";
-
-// 老版用计划号派生随机种子。仅在完整生成请求的哈希命中时沿用，包含原参考素材和补拍序号。
-function matchRequest(shot: Episode["shots"][number], number: number, index: number, attempt: number) {
-  const request = parameters(shot);
-  const find = db.prepare("select 1 from shots where key=?");
-  if (find.get(hash([host, request]))) return true;
-  for (const { id } of db.prepare("select id from dramaPlans").iterate()) {
-    const seed = parseInt(hash([id, number, index, attempt]).slice(0, 7), 16);
-    if (!find.get(hash([host, { ...request, seed }]))) continue;
-    shot.generate!.seed = seed;
-    return true;
-  }
-  return false;
-}
 
 async function wait(jobId: number, label: string) {
   let job = status(jobId);
@@ -42,13 +29,11 @@ async function wait(jobId: number, label: string) {
   return job;
 }
 
-async function makeEpisode(id: string, series: Series, story: Story) {
+async function makeEpisode(id: string, series: Series, story: Story, allowed: Set<string>) {
   const p: Progress = series.episodes[story.number] ??= { takes: [], attempts: [], videoRequests: { queued: 0, reused: 0 } };
   if (p.video && p.exportJob && status(p.exportJob).video) return;
   const refs = new Map(series.refs);
-  // 已经提交过的旧计划沿用原顺序，避免误把恢复任务当成另一镜。
-  const order = p.order ??= p.current || p.takes.length || p.attempts.length
-    ? story.shots.map((_, i) => i) : shootOrder(series.script, story, refs);
+  const order = p.order ??= orderFor(series.script, story, refs, p);
   const prefix = "第" + story.number + "集";
   const name = "drama" + id + "Ep" + story.number;
   while (p.takes.length < story.shots.length) {
@@ -61,12 +46,13 @@ async function makeEpisode(id: string, series: Series, story: Story) {
     while (p.attempts.length <= series.script.retakes && p.attempts.every((a) => a.retake ?? a.cost > 0)) {
       series.phase = prefix + " " + (index + 1) + "/" + story.shots.length + " 镜 第" + (p.attempts.length + 1) + "次";
       if (!p.current) {
-        const { request: shot, legacyPrompt } = makeShot(series.script, story, index, p.attempts.length, refs, anchor);
-        if (!matchRequest(shot, story.number, index, p.attempts.length) && shot.prompt !== legacyPrompt) {
-          const prior = { ...shot, prompt: legacyPrompt };
-          if (matchRequest(prior, story.number, index, p.attempts.length)) shot.prompt = legacyPrompt;
+        const shot = prepareShot(id, series, story, index, p.attempts.length, refs, anchor);
+        const reuseOnly = !allowed.has(hash(parameters(shot)));
+        if (reuseOnly && !cached(shot)) {
+          series.phase = "新参考待确认";
+          return { planId: id, phase: series.phase, episode: story.number, shot: index + 1 };
         }
-        const job = await enqueue(episode.parse({ name, shots: [shot], mode: "review" }));
+        const job = await enqueue(episode.parse({ name, shots: [shot], mode: "review" }), { reuseOnly });
         p.current = job.jobId;
         if (p.videoRequests) p.videoRequests[job.queued ? "queued" : "reused"]++;
       }
@@ -113,8 +99,10 @@ export async function start(input: Request) {
   if (!guard) throw Error("同一计划正在制作，请用 dramaStatus 查询进度");
   try {
     const series = readPlan(id);
-    const selected = series.script.episodes.filter((s) => !input.episodes || input.episodes.includes(s.number));
-    if (input.episodes && selected.length !== input.episodes.length) throw Error("集号重复或不存在");
+    const { allowed, report } = await checklist(series, input);
+    if (!input.confirmation || input.confirmation !== report.confirmation)
+      throw Error("拍摄清单已失效或未确认，请重新调用 dramaPreflight 后确认");
+    const selected = selectStories(series.script, input.episodes);
     const casting = selectedCasting(series, selected);
     const recoverable = input.stage === "casting" ? casting : [...casting, ...selected.map((s) => series.episodes[s.number])];
     if ((input.attach || input.replaceLost) && (input.approveCasting || input.redoCasting))
@@ -138,9 +126,12 @@ export async function start(input: Request) {
     }
     delete series.error;
     try {
-      const preview = await prepareCasting(id, series, casting, input, wait);
+      const preview = await prepareCasting(id, series, casting, input, wait, allowed);
       if (preview) return preview;
-      for (const story of selected) await makeEpisode(id, series, story);
+      for (const story of selected) {
+        const paused = await makeEpisode(id, series, story, allowed);
+        if (paused) return paused;
+      }
       series.phase = "所选集已导出";
     } catch (err) {
       series.error = String(err).slice(0, 1000);
