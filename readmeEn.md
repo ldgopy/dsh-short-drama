@@ -4,9 +4,15 @@
 
 [简体中文](readme.md) · **English**
 
-**Write a script in DeepSeek Harness and turn it into a series of short episodes with one video model.**
+**Plan shots in DeepSeek Harness and film a short drama series with MiniMax H3.**
+
+[![Two shots from The Postmark play side by side with the episode title card between them.](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.webp)](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4)
+
+**Letters from the Alley · Episode 1 · The Postmark** · [Watch with sound (15 s, MP4)](https://raw.githubusercontent.com/ldgopy/dsh-short-drama/main/docs/demo/postmark.mp4) · [Install](#quick-start) · [Try two shots](#try-two-shots)
 
 </div>
+
+The plugin exported this AI-generated episode. The preview plays both shots together so you can compare Lin Qiu’s hair clip, sweater and window light. Open the MP4 to hear the two lines in sequence in Mandarin.
 
 ## Quick start
 
@@ -30,9 +36,9 @@ If prompted, quit and reopen Harness. Ask the assistant to run `dramaStatus({})`
 
 ## From script to episode
 
-> Zhou Lan picks up a key at the lost and found. “This is the key I lost.”
+> Rain taps against the window. Lin Qiu puts down the envelope. “I wrote this letter.”
 >
-> She turns over the claim card and pauses. “But the date on it is tomorrow.”
+> She looks at the postmark. “But I hadn’t been born yet.”
 
 The second shot needs to pick up her movement and keep her face and voice recognizable. **dsh-short-drama** extracts portraits and voice samples from selected takes and supplies them to the video model for later shots. For continuous action, it also looks for a clean frame near the end of the previous shot.
 
@@ -92,11 +98,11 @@ Send the following messages in order. The first step saves a plan without submit
 
 **1. Plan the shots and check the budget.**
 
-> Use dramaPlan to save one vertical mystery episode called 《明日失物》. Plan only. Use two shots of six seconds each and disable retakes. Keep the dialogue in Mandarin exactly as written.
+> Use dramaPlan to save 《邮戳》, the first episode of the vertical mystery series 《旧巷来信》. Plan only. Use two shots of six seconds each and disable retakes. Keep the dialogue in Mandarin exactly as written.
 >
-> Shot 1. A lost and found on a rainy night. Zhou Lan wears a dark green coat, alone in a frontal close-up. She picks up a key and quietly says “这把钥匙是我丢的。”
+> Shot 1. A warm lamp glows by a rain-streaked window overlooking an old alley. Lin Qiu wears a dark green sweater and a silver clip in her black hair. In a solo close-up, she sets down an envelope, looks up and quietly says “这封信是我写的。”
 >
-> Shot 2. Continue the action with the same clothes, voice, and lighting. She flips the claim card over, pauses for two seconds, and says “可上面写的，是明天。” Hold on her face.
+> Shot 2. Continue the action with the same character, voice and lighting. She looks down at the postmark, pauses and says “可那天我还没出生。” Hold on her face.
 >
 > Return the plan ID, expected duration, and maximum number of video requests.
 
@@ -148,7 +154,7 @@ For a documentary or single narrator, put only the spoken text in `lines`, descr
 | --- | --- |
 | Produce in stages | “Save a three-episode plan. Produce the first episode and wait for my approval before the others.” |
 | Continue a plan | “Use the existing plan ID to make episodes 2 and 3. Export them separately.” |
-| Add an episode | “Create a new plan for episode 4 with the last plan ID as continueFrom. Reuse Zhou Lan’s appearance and voice.” |
+| Add an episode | “Create a new plan for episode 4 with the last plan ID as continueFrom. Reuse Lin Qiu’s appearance and voice.” |
 | Recover from interruption | “Check the original plan, then resume with the same plan ID and episode numbers.” |
 | Request high quality | “Plan and produce a new episode in high-quality mode. Pay attention to voices, clothing, and continuity.” |
 
