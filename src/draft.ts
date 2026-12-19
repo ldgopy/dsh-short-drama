@@ -78,6 +78,8 @@ export async function draftEpisode(input: z.infer<typeof draft>) {
         anchor: shot.anchor,
         speakers: shot.speakers,
         faceRefs: shot.faceRefs,
+        costumes: shot.costumes,
+        portrait: shot.portrait,
         prompt: shot.prompt,
         people: shot.people,
         props: shot.props,

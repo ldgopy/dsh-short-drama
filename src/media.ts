@@ -173,7 +173,7 @@ export function asset(name: string, type: string): Asset {
   if (!value.mime.startsWith(type + "/") || !existsSync(value.file)) throw Error("素材缺失或类型不符 " + name);
   return value;
 }
-export async function register(name: string, source: string): Promise<Asset> {
+export async function register(name: string | undefined, source: string): Promise<Asset> {
   const ext = extname(source).toLowerCase();
   const mime = types[ext];
   if (!mime) throw Error("仅支持 MP4、JPG、PNG、WebP、WAV、MP3、ASS");
@@ -183,7 +183,9 @@ export async function register(name: string, source: string): Promise<Asset> {
     const stream = createReadStream(source);
     stream.on("data", (chunk) => digest.update(chunk));
     await pipeline(stream, createWriteStream(temp, { flags: "wx" }));
-    const file = join(data, "assets", "media" + digest.digest("hex") + ext);
+    const checksum = digest.digest("hex");
+    name ??= "import" + checksum.slice(0, 48);
+    const file = join(data, "assets", "media" + checksum + ext);
     const info = ext === ".ass" ? { width: 0, height: 0, duration: 0, audio: false } : await probe(temp);
     if (
       (mime.startsWith("audio") && (!info.audio || !info.duration)) ||
@@ -200,7 +202,8 @@ export async function register(name: string, source: string): Promise<Asset> {
     rmSync(temp, { force: true });
   }
 }
-export async function extract(source: string, name: string, kind: "image" | "audio", at: number, duration?: number) {
+export async function extract(source: string, name: string, kind: "image" | "audio", at: number, duration?: number,
+  crop?: readonly [number, number, number, number]) {
   const info = await cachedProbe(source);
   if (at >= info.duration || (kind === "audio" && !info.audio)) throw Error("提取时间越界或没有音轨");
   // 引用名由原片路径、时间和用途生成。原片重新落盘后仍走原有的提取和冲突校验。
@@ -214,7 +217,8 @@ export async function extract(source: string, name: string, kind: "image" | "aud
   try {
     const args =
       kind === "image"
-        ? ["-frames:v", "1", "-q:v", "2"]
+        ? [...(crop ? ["-vf", "crop=iw*" + crop[2] + ":ih*" + crop[3] + ":iw*" + crop[0] + ":ih*" + crop[1]] : []),
+          "-frames:v", "1", "-q:v", "2"]
         : ["-t", String(duration ?? info.duration), "-vn", "-ar", "32000", "-ac", "1", "-c:a", "pcm_s16le"];
     await ffmpeg(["-ss", String(at), "-i", source, ...args, temp]);
     return await register(name, temp);

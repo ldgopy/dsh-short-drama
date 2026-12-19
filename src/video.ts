@@ -67,7 +67,7 @@ export function hasVideoModel(ctx: VideoContext) {
 }
 
 // 计划号不含目录信息。逐个只读查询本机服务库的主键，兼容旧计划，无需另建索引。
-async function findPlan(ctx: VideoContext, id: string) {
+async function* databases(ctx: VideoContext) {
   const root = join(home, "data");
   const entries = await ctx.fs.lstat(root) ? await ctx.fs.listDir(await ctx.fs.resolve(root)) : [];
   for (const { name: instance, type } of entries) {
@@ -77,13 +77,40 @@ async function findPlan(ctx: VideoContext, id: string) {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       if (!db.prepare("select 1 from sqlite_schema where type='table' and name='dramaPlans'").get()) continue;
-      const row = db.prepare("select json_extract(state, '$.script.videoProvider') as provider from dramaPlans where id=?").get(id);
-      if (row) return { instance, provider: row.provider };
+      yield { db, instance };
     } finally {
       db.close();
     }
   }
+}
+
+async function findPlan(ctx: VideoContext, id: string) {
+  for await (const { db, instance } of databases(ctx)) {
+    const row = db.prepare("select json_extract(state, '$.script.videoProvider') as provider from dramaPlans where id=?").get(id);
+    if (row) return { instance, provider: row.provider };
+  }
   throw Error("找不到短剧计划 " + id + "，请检查计划号和数据目录");
+}
+
+// 直接索引已生效的计划快照，旧剧也能入库。演员号绑定计划和原角色序号，不按同名自动串剧。
+export async function listActors(ctx: VideoContext, only?: string) {
+  const actors = [];
+  for await (const { db, instance } of databases(ctx)) {
+    if (only && instance !== only) continue;
+    actors.push(...db.prepare(`
+      select d.id || '_' || (c.key + 1) actorId, d.id planId,
+        json_extract(d.state, '$.script.title') title, json_extract(d.state, '$.script.videoProvider') videoProvider,
+        json_extract(d.state, '$.script.backend') backend, json_extract(c.value, '$.name') name,
+        coalesce(json_extract(r.value, '$[1].lookOverride'), json_extract(c.value, '$.look')) look,
+        json_extract(a.info, '$.file') picture, json_extract(v.info, '$.file') voice
+      from dramaPlans d, json_each(d.state, '$.script.cast') c
+      join json_each(d.state, '$.refs') r on json_extract(c.value, '$.name') = json_extract(r.value, '$[0]')
+      join assets a on a.name = json_extract(r.value, '$[1].picture')
+      left join assets v on v.name = json_extract(r.value, '$[1].voice')
+      order by d.rowid desc, c.key
+    `).all());
+  }
+  return actors;
 }
 
 export async function resolveVideo(ctx: VideoContext, action: Action, input: Script | Request): Promise<Video> {

@@ -1,6 +1,35 @@
-import { readPlan, lockPlan } from "./plans.ts";
+import { readPlan, lockPlan, playback } from "./plans.ts";
 import { status, getJob } from "./jobs.ts";
 import { outputPaths, speechNotes } from "./edit.ts";
+import { asset } from "./media.ts";
+import { canApprove } from "./casting.ts";
+import type { Reference } from "./story.ts";
+
+function preview(ref?: Reference) {
+  if (!ref) return;
+  const file = (id?: string, type = "image") => {
+    if (!id) return;
+    try { return asset(id, type).file; } catch { return null; }
+  };
+  return {
+    picture: file(ref.picture), voice: file(ref.voice, "audio"),
+    angles: Object.fromEntries(Object.entries(ref.angles ?? {}).map(([key, id]) => [key, file(id)])),
+    outfits: ref.outfits?.map((o) => ({ ...o, image: file(o.image) })),
+  };
+}
+
+function progress(jobId: number | undefined, active: boolean) {
+  if (!jobId) return {};
+  const live = status(jobId);
+  const current = live.shots[0];
+  const lost = !active && live.state === "failed" && current?.state === "failed" &&
+    current.remoteState === "not_found" && current.remoteId;
+  return {
+    current: { jobId, phase: live.detail, shot: current?.state, percent: current?.progress,
+      remoteState: current?.remoteState, checkedAt: current?.checkedAt, retryAt: current?.retryAt, error: current?.error },
+    replaceLost: lost ? { jobId, remoteId: lost } : undefined,
+  };
+}
 
 export function summary(id: string) {
   const series = readPlan(id);
@@ -11,13 +40,20 @@ export function summary(id: string) {
     planId: id, title: series.script.title, videoProvider: series.script.videoProvider, videoModel: series.script.videoModel,
     quality: series.script.quality ?? "light", active, phase: series.phase, error: series.error,
     references: Object.fromEntries(series.refs),
+    cast: series.script.cast.flatMap((person, i) => {
+      const ref = series.refs.find(([who]) => who === person.name)?.[1];
+      return ref?.picture ? [{ who: person.name, actorId: id + "_" + (i + 1), ...preview(ref) }] : [];
+    }),
+    casting: { mode: series.script.casting ?? "auto", gallery: series.gallery, items: series.casting?.map((c) => ({
+      who: c.who, studio: c.studio, revision: c.revision, approved: !!c.approved,
+      previewId: c.previewId, canApprove: !c.approved && canApprove(c), problems: c.problems,
+      preview: preview(c.candidate), video: c.jobId && status(c.jobId).shots[0]?.file,
+      videoRequests: c.videoRequests, ...progress(c.current, active),
+    })) ?? [] },
     episodes: series.script.episodes.map((story) => {
       const p = series.episodes[story.number];
       const entry = p?.current ?? p?.exportJob;
-      const live = entry && !p.video ? status(entry) : undefined;
-      const current = live?.shots[0];
-      const lost = !active && live?.state === "failed" && p?.current && current?.state === "failed" &&
-        current.remoteState === "not_found" && current.remoteId;
+      const ordered = p && playback(p);
       const finished = p?.exportJob && p.video ? status(p.exportJob, true) : undefined;
       const video = finished?.video;
       let state = "未制作";
@@ -26,14 +62,13 @@ export function summary(id: string) {
       return {
         number: story.number, title: story.title, state, shots: story.shots.length, completed: p?.takes.length ?? 0,
         videoRequests: p?.videoRequests,
-        current: live && { jobId: live.jobId, phase: live.detail, shot: current?.state, percent: current?.progress,
-          remoteState: current?.remoteState, checkedAt: current?.checkedAt, retryAt: current?.retryAt, error: current?.error },
-        replaceLost: lost ? { jobId: entry, remoteId: lost } : undefined,
+        shootOrder: p?.order?.map((i) => i + 1),
+        ...progress(p?.video ? undefined : entry, active),
         video, seconds: p?.duration, ...(p?.exportJob && video ? outputPaths(getJob(p.exportJob).dir) : {}),
-        edits: p?.takes.flatMap((t, i) => t.edits.map((s) => (i + 1) + "镜 " + s)),
+        edits: ordered?.flatMap(({ take, index }) => take.edits.map((s) => (index + 1) + "镜 " + s)),
         review: p?.review,
-        voiceChecks: p?.takes.flatMap((take, i) => (take.voiceChecks ?? []).map((s) => ({ shot: i + 1, ...s }))),
-        listenAt: finished?.exportInfo && speechNotes(p.takes, finished.exportInfo.segments),
+        voiceChecks: ordered?.flatMap(({ take, index }) => (take.voiceChecks ?? []).map((s) => ({ shot: index + 1, ...s }))),
+        listenAt: finished?.exportInfo && speechNotes(ordered.map(({ take }) => take), finished.exportInfo.segments),
       };
     }),
   };

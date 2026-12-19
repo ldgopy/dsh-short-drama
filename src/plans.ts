@@ -3,13 +3,33 @@ import { join } from "node:path";
 import { hash } from "./content.ts";
 import { data, db } from "./storage.ts";
 import { plan, type Script } from "./contract.ts";
-import { validate, type Reference } from "./story.ts";
+import { portraitScene, shootOrder, validate, type Reference } from "./story.ts";
 import type { Take } from "./edit.ts";
+import { importAsset } from "./imports.ts";
+import { asset } from "./media.ts";
+
+export type Counts = { queued: number; reused: number; replacements?: number };
+export type CastingItem = {
+  who: string;
+  studio: boolean;
+  source?: Awaited<ReturnType<typeof importAsset>>;
+  outfits: NonNullable<Reference["outfits"]>;
+  revision: number;
+  look?: string;
+  current?: number;
+  jobId?: number;
+  videoRequests: Counts;
+  candidate?: Reference;
+  previewId?: string;
+  problems?: string[];
+  approved?: boolean;
+};
 
 export type Progress = {
   takes: Take[];
   attempts: Take[];
-  videoRequests?: { queued: number; reused: number; replacements?: number };
+  order?: number[];
+  videoRequests?: Counts;
   current?: number;
   exportJob?: number;
   video?: string;
@@ -19,6 +39,8 @@ export type Progress = {
 export type Series = {
   script: Script;
   refs: [string, Reference][];
+  casting?: CastingItem[];
+  gallery?: string;
   episodes: Record<string, Progress>;
   phase: string;
   error?: string;
@@ -35,25 +57,76 @@ export function writePlan(id: string, series: Series) {
   db.prepare("update dramaPlans set state=? where id=?").run(JSON.stringify(series), id);
 }
 
-export function save(script: Script) {
+export function playback(p: Progress) {
+  const order = p.order;
+  return order ? p.takes.map((take, i) => ({ take, index: order[i] })).sort((a, b) => a.index - b.index) :
+    p.takes.map((take, index) => ({ take, index }));
+}
+
+export async function save(script: Script) {
   script.episodes.sort((a, b) => a.number - b.number);
   const notes = validate(script);
   const prior = script.continueFrom ? readPlan(script.continueFrom) : undefined;
   script.quality ??= "light";
-  const refs = prior?.refs.filter(([name]) =>
+  const library = new Map(prior?.refs.filter(([name]) =>
     [script.cast, script.objects].some((list, i) => list.some((r) => r.name === name) &&
-      [prior.script.cast, prior.script.objects][i].some((r) => r.name === name))) ?? [];
-  const planId = (script.backend === "cloud" ? "c" : "l") + hash([script, refs, process.env.DRAMA_INSTANCE]).slice(0, 24);
-  const series: Series = { script, refs, episodes: {}, phase: "已规划" };
+      [prior.script.cast, prior.script.objects][i].some((r) => r.name === name))));
+  const visible = new Set(script.episodes.flatMap((story) => story.shots.flatMap((s) => s.people)));
+  const casting: CastingItem[] = [];
+  for (const person of script.cast) {
+    const who = person.name;
+    if (person.actorId) {
+      const [id, index] = person.actorId.split("_");
+      const project = readPlan(id);
+      const actor = project.script.cast[Number(index) - 1];
+      const ref = actor && new Map(project.refs).get(actor.name);
+      if (!ref?.picture || (project.script.videoProvider && project.script.videoProvider !== script.videoProvider))
+        throw Error("同一视频服务中找不到已确认演员 " + person.actorId);
+      asset(ref.picture, "image");
+      library.set(who, { ...ref, locked: true, lookOverride: undefined });
+    }
+    if (person.source) library.delete(who);
+    const missing = visible.has(who) && !library.get(who)?.picture && !person.source;
+    if (script.casting === "reuse" && missing) throw Error(who + " 缺少人像，请导入素材、指定 actorId 或使用已有定妆的续拍计划");
+    const studio = script.casting === "studio" && missing;
+    const outfits = [];
+    for (const o of person.outfits ?? []) if (o.image)
+      outfits.push({ name: o.name, look: o.look, image: (await importAsset(o.image, true)).id });
+    if (studio || person.source || outfits.length) casting.push({
+      who, studio, outfits, source: person.source ? await importAsset(person.source) : undefined,
+      revision: 0, videoRequests: { queued: 0, reused: 0 },
+    });
+  }
+  const refs = [...library];
+  const planId = (script.backend === "cloud" ? "c" : "l") +
+    hash([script, refs, process.env.DRAMA_INSTANCE, ...casting]).slice(0, 24);
+  const series: Series = { script, refs, casting, episodes: {}, phase: "已规划" };
+  const studio = casting.filter((c) => c.studio).map((c) => c.who);
+  const expected = new Map(library);
+  for (const c of casting) if (c.studio || c.source) expected.set(c.who, { picture: "planned" });
+  const episodes = script.episodes.map((s) => {
+    const order = shootOrder(script, s, expected);
+    for (const index of order) {
+      const shot = s.shots[index];
+      if (portraitScene(shot)) expected.set(shot.people[0], { picture: "planned" });
+      if (!shot.people.length && shot.objects.length === 1) expected.set(shot.objects[0], { picture: "planned" });
+      for (const who of shot.people) if (!expected.get(who)?.picture)
+        notes.push("第" + s.number + "集第" + (index + 1) + "镜 " + who + " 缺少可提前拍的单人近景，可选择导入或独立定妆");
+    }
+    return {
+      number: s.number, title: s.title, shots: s.shots.length, shootOrder: order.map((i) => i + 1),
+      secondsBeforeEditing: 2 + s.shots.reduce((sum, shot) => sum + shot.seconds, 0),
+      maxVideoRequests: s.shots.length * (1 + script.retakes),
+    };
+  });
   db.prepare("insert or ignore into dramaPlans values (?,?)").run(planId, JSON.stringify(series));
   return {
     planId, title: script.title, backend: script.backend, videoProvider: script.videoProvider, videoModel: script.videoModel,
     quality: script.quality, inherited: refs.map(([name]) => name),
-    episodes: script.episodes.map((s) => ({
-      number: s.number, title: s.title, shots: s.shots.length,
-      secondsBeforeEditing: 2 + s.shots.reduce((sum, shot) => sum + shot.seconds, 0),
-      maxVideoRequests: s.shots.length * (1 + script.retakes),
-    })),
+    casting: { mode: script.casting ?? "auto", studio, seconds: studio.length * 6,
+      maxVideoRequests: studio.length, requiresApproval: casting.map((c) => c.who) },
+    maxVideoRequests: studio.length + episodes.reduce((sum, e) => sum + e.maxVideoRequests, 0),
+    episodes,
     notes, submitted: false,
   };
 }

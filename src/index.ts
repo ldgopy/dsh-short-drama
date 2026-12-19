@@ -1,7 +1,8 @@
 import { invoke, type Handle } from "./bridge.ts";
 import { z } from "zod";
 import { actions, descriptions, type Action } from "./contract.ts";
-import { hasVideoModel, resolveVideo, type VideoContext } from "./video.ts";
+import { hasVideoModel, listActors, resolveVideo, type VideoContext } from "./video.ts";
+import { validatePath } from "./content.ts";
 
 export const name = "shortDrama";
 export const inject = ["tools", "jobs", "llm", "settings", "credentials", "fs"];
@@ -45,16 +46,26 @@ export function apply(ctx: Context) {
       async execute(args, exec) {
         exec.signal.throwIfAborted();
         if (action === "dramaStatus") {
-          const { planId } = actions.dramaStatus.parse(args);
+          const { planId, library } = actions.dramaStatus.parse(args);
           if (!planId) {
+            if (library) return JSON.stringify({ actors: await listActors(ctx), submitted: false });
             const report = await invoke(action, {}, undefined, exec.signal);
             return JSON.stringify({ ...JSON.parse(report), h3Configured: hasVideoModel(ctx) });
           }
           const video = await resolveVideo(ctx, action, { planId });
-          return invoke(action, { planId }, video, exec.signal);
+          const report = await invoke(action, { planId }, video, exec.signal);
+          if (library) return JSON.stringify({ ...JSON.parse(report), actors: await listActors(ctx, video.instance) });
+          return report;
         }
         if (action === "dramaPlan") {
           const input = actions.dramaPlan.parse(args);
+          for (const actor of input.cast) {
+            for (const file of [actor.source, ...(actor.outfits?.map((o) => o.image) ?? [])]) {
+              if (!file) continue;
+              validatePath(file);
+              if ((await ctx.fs.lstat(file))?.type !== "file") throw Error("请选择 Harness 可读取的本机普通文件 " + file);
+            }
+          }
           return invoke(action, input, await resolveVideo(ctx, action, input), exec.signal);
         }
         if (!exec.agent) throw Error("需要在 DeepSeek Harness 对话中启动后台任务");
@@ -62,7 +73,7 @@ export function apply(ctx: Context) {
         const video = "planId" in input ? await resolveVideo(ctx, action, input) : undefined;
         const task = "planId" in input ? {
           label: "短剧制作 " + input.planId,
-          completed: "已导出，请用 dramaStatus 查看 " + input.planId,
+          completed: "请用 dramaStatus 查看定妆状态或导出结果 " + input.planId,
           cancelled: "停止后续镜头。已提交的素材仍会就绪，可用原计划续作。",
           response: { planId: input.planId },
         } : {

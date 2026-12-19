@@ -1,4 +1,11 @@
 import { createHash } from "node:crypto";
+import { isAbsolute } from "node:path";
+
+export function validatePath(path: string, imageOnly = false) {
+  if (!isAbsolute(path) || /^[\\/]{2}/.test(path) || (process.platform === "win32" && !/^[a-z]:[\\/][^:]+$/i.test(path)) ||
+      (!/\.(jpe?g|png|webp)$/i.test(path) && (imageOnly || !/\.mp4$/i.test(path))))
+    throw Error("请指定本机 JPG、PNG、WebP 绝对路径，人物素材也可使用单人 MP4");
+}
 
 export function hash(input: unknown) {
   return createHash("sha256").update(JSON.stringify(input)).digest("hex");

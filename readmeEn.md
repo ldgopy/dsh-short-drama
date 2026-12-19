@@ -32,7 +32,7 @@ If prompted, quit and reopen Harness. Ask the assistant to run `dramaStatus({})`
 - `h3Configured` reports whether a matching model is configured. [Connect your video service](#connect-your-video-service) before [trying two shots](#try-two-shots).
 - Installation, diagnostics and resource preparation use no video credits. Harness manages the package and its dependencies.
 
-[Command line installation](#command-line-installation) · [Control costs](#control-costs) · [Make a series](#make-a-series) · [Quality modes](#quality-modes) · [FAQ](#faq)
+[Command line installation](#command-line-installation) · [Control costs](#control-costs) · [Casting](#casting) · [Make a series](#make-a-series) · [Quality modes](#quality-modes) · [FAQ](#faq)
 
 ## From script to episode
 
@@ -148,6 +148,37 @@ flowchart TD
 
 For a documentary or single narrator, put only the spoken text in `lines`, describe the voice in `cast[].voice`, and keep visual directions concise. The plugin separates narration and visual instructions in the prompt. It prefers punctuation when splitting captions and adjusts line breaks and font size for long titles.
 
+## Casting
+
+Ask Harness to plan in playback order. For example, open on two people arguing, give each a separate close-up, then cut back to both. With no retakes and independent close-ups, the default plan can shoot in the order `[2,3,1,4]` and export shots 1 through 4 in order.
+
+| `dramaPlan.casting` | Behavior | Additional auditions |
+| --- | --- | --- |
+| `auto` (default) | Film suitable solo shots from the same episode early | None |
+| `studio` | Audition visible characters missing portraits in the selected episodes and wait for approval | One six-second clip per missing actor |
+| `reuse` | Require a named actor, local source or inherited portrait for each visible character | None |
+
+Mark a preferred independent close-up with `portrait: true`. Use `false` for a hidden face or a shot that must stay in sequence. Scheduling respects `followPrevious`, outfit changes and references to props that have yet to be established. The planned `shootOrder` can change based on available references. A resumed episode keeps its actual shooting order. Auto mode reports a missing opportunity in `notes` and stays within the episode budget.
+
+**Audition and approve**
+
+1. Request `studio` in the plan. Review `casting.studio` and the top-level `maxVideoRequests`, which includes initial auditions and episode retakes. Each episode's limit covers its own footage only.
+2. Pass the plan ID and e.g. `episodes: [1]` to `dramaProduce`. Use `stage: "casting"` to work on auditions and imports only. Open the local `casting.gallery` page returned by `dramaStatus` to compare portraits, available side views, clothing, audition clips and voice samples. Each actor has a preview ID in `casting.items`. Pending previews never advance automatically.
+3. To pay for one new audition, send `redoCasting: {previewId, look}` with the pending studio preview ID and optional revised appearance. This replaces only that preview and invalidates its old ID. Each explicit retry can add one six-second request outside the initial budget. Check each actor's `videoRequests` for queued and reused takes.
+4. After review, send the same plan ID, episode selection and `approveCasting` array of accepted preview IDs. Use `stage: "casting"` for approval only. Otherwise production starts once all required previews are approved. A failed portrait extraction cannot be approved. Auditions stay out of the episode timeline.
+
+**Local media and the actor library**
+
+Set `cast[].source` to an absolute local path to a single-person JPG, PNG, WebP or MP4 you have permission to use. Planning saves a local copy. Production checks the face locally and waits for approval. Only selected images from an imported video are used as references. The original clip and its audio stay local. The configured H3 service receives approved references when a shot uses them.
+
+Call `dramaStatus({library:true})` to list available local actors, including those in earlier plans. Add a plan ID to limit results to its service. Use an `actorId` in a new cast entry to reuse a face and voice under a different name on the same provider, service address and model. Pick either `source` or `actorId` for a given actor. References are copied at planning time.
+
+**Wardrobe**
+
+Keep permanent traits in `cast[].look`. Give the character a list such as `outfits: [{"name":"Work","look":"green coat"},{"name":"Winter","look":"red parka"}]`. The first outfit is the default. Each outfit may have an optional local `image`, which requires approval. Change outfits per shot with `outfits: [{"who":"Zhou","name":"Winter"}]`.
+
+Portrait selection weighs sharpness, facial angle, size, exposure and identity consistency across frames. The primary portrait stays fixed. Additional angles and outfit frames must match the same face. Both quality modes can send multiple angles, reserving space for primary faces, props and continuity frames within the nine-image limit. Review key shots for face and clothing errors.
+
 ## Make a series
 
 | Goal | Example request |
@@ -158,7 +189,7 @@ For a documentary or single narrator, put only the spoken text in `lines`, descr
 | Recover from interruption | “Check the original plan, then resume with the same plan ID and episode numbers.” |
 | Request high quality | “Plan and produce a new episode in high-quality mode. Pay attention to voices, clothing, and continuity.” |
 
-**Build references into the story.** Introduce a recurring character with a clear solo close-up and at least 1.2 seconds of isolated speech. Show recurring props in a close-up without people. For continuous action in one scene, set `followPrevious: true` on the next shot. Omit it at scene changes.
+**Build references into the story.** Give each recurring character a clear solo close-up and at least 1.2 seconds of isolated speech. Show recurring props in a close-up without people. For continuous action in one scene, set `followPrevious: true` on the next shot. Omit it at scene changes.
 
 A plan supports up to 30 episodes, each with up to 100 shots lasting 4–15 seconds. Each shot accepts up to 9 image references and 3 voices. Cross-plan continuity uses references already extracted for characters and objects with matching names. Keep the names, provider, service address, and model ID consistent.
 
@@ -170,7 +201,7 @@ A plan supports up to 30 episodes, each with up to 100 shots lasting 4–15 seco
 | --- | --- | --- |
 | Chinese speech and timing | SenseVoice INT8 with character timestamps | Qwen3-ASR-0.6B + Qwen3-ForcedAligner-0.6B |
 | On-screen text | PP-OCRv6 Tiny | PP-OCRv6 Small |
-| Faces | YuNet + SFace | YuNet + SFace with front, left, and right references |
+| Faces | YuNet + SFace | YuNet + SFace with additional local checks against front and side views |
 | Speech detection and voice matching | Silero VAD + CAM++ | Silero VAD + CAM++ |
 | Scenes, props, and continuity | MobileNetV2 | Quantized DINOv2 Small with clothing checks |
 | Editing, frame timing, and decoding | FFmpeg | FFmpeg |

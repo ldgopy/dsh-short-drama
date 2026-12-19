@@ -83,6 +83,18 @@ async function verify() {
   const args = { planId: saved.planId };
   const status = await call("dramaStatus", args);
   assert.equal(status.phase, "已规划");
+  assert.deepEqual((await call("dramaStatus", { library: true })).actors, []);
+  const cast = ["甲", "乙"].map((name) => ({ name, look: "短发", voice: "平静" }));
+  const scene = (people) => ({ seconds: 4, people, visual: "正面近景" });
+  const drama = { title: "定妆测试", style: "写实", cast, retakes: 0, episodes: [{ number: 1, title: "测试",
+    shots: [scene(["甲", "乙"]), scene(["甲"]), scene(["乙"])] }] };
+  assert.deepEqual((await call("dramaPlan", drama)).episodes[0].shootOrder, [2, 3, 1]);
+  assert.equal((await call("dramaPlan", { ...drama, casting: "studio" })).maxVideoRequests, 5);
+  if (phase === "render") {
+    const imported = await call("dramaPlan", { ...drama, cast: [{ ...cast[0], source: join(root, "test.mp4") }, cast[1]] });
+    assert.deepEqual(imported.casting.requiresApproval, ["甲"]);
+    assert.equal(imported.submitted, false);
+  }
   const job = await call("dramaProduce", args);
   const outcome = await ctx.jobs.wait(job.jobId, timeout, agent.id);
   if (phase === "restart") {

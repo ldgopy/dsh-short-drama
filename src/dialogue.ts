@@ -21,7 +21,8 @@ export function framePath(file: string, shot: Shot, version = 4) {
   return join(
     data,
     "reviews",
-    "frames" + hash([file, shot.people, shot.props, shot.dialogue, shot.prompt, shot.quality, shot.faceRefs, shot.anchor, version]) + ".json",
+    "frames" + hash([file, shot.people, shot.props, shot.dialogue, shot.prompt, shot.quality, shot.faceRefs, shot.anchor,
+      ...(shot.portrait || shot.costumes ? [shot.portrait, shot.costumes] : []), version]) + ".json",
   );
 }
 function cached<T>(path: string, file: string): T | undefined {
