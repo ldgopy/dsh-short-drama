@@ -165,6 +165,9 @@ const types: Record<string, string> = {
   ".mp3": "audio/mpeg",
   ".ass": "text/ass",
 };
+export function mediaType(file: string) {
+  return types[extname(file).toLowerCase()];
+}
 export type Asset = Media & { name: string; file: string; mime: string };
 export function asset(name: string, type: string): Asset {
   const row = db.prepare("select info from assets where name=?").get(name);
@@ -175,7 +178,7 @@ export function asset(name: string, type: string): Asset {
 }
 export async function register(name: string | undefined, source: string): Promise<Asset> {
   const ext = extname(source).toLowerCase();
-  const mime = types[ext];
+  const mime = mediaType(source);
   if (!mime) throw Error("仅支持 MP4、JPG、PNG、WebP、WAV、MP3、ASS");
   const digest = createHash("sha256");
   const temp = join(data, "assets", "tmp" + randomUUID() + ext);

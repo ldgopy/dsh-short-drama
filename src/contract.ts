@@ -24,7 +24,7 @@ const shot = z.strictObject({
   seconds: z.int().min(4).max(15).describe("单镜时长，4 至 15 秒的整数"),
   followPrevious: z.boolean().optional().describe("本集内同一场景连续动作填 true，自动引用上镜末段画面。第一镜和转场省略"),
   people: names.describe("画面内的人，按出场顺序填写。可先多人同框，后续安排独立的单人近景"),
-  portrait: z.boolean().optional().describe("适合提前定妆的独立单人近景填 true，背影、遮脸或有剧情依赖的镜头填 false"),
+  portrait: z.boolean().optional().describe("仅 people 恰有一人、未接上镜的独立正面近景可标 true。多人、空镜、接戏、背影或遮脸填 false"),
   outfits: z.array(z.strictObject({ who: role, name: role })).max(6).optional().describe("该镜角色穿的服装，限该角色已声明的服装名"),
   objects: names.describe("沿用的场景或道具名。首次请给无人的独立空镜或特写"),
   lines: lines.default([])
@@ -44,12 +44,13 @@ export const plan = z.strictObject({
   videoProvider,
   videoModel: text(128).optional().describe("Harness 已配置的 H3 模型 ID。只有一个候选时省略"),
   continueFrom: planId.optional().describe("续拍时复用同一服务中旧计划已提取的同名角色和道具"),
-  retakes: z.int().min(0).max(2).default(1).describe("本地剪修后仍有明确风险才补拍，每镜上限 0 至 2 次，默认 1，0 仅剪修"),
+  retakes: z.int().min(0).max(2).default(0).describe("默认 0，先拍完全部镜头、自动剪修并交付粗剪，标出可能需要重拍的镜头。仅用户明确允许自动补拍时填每镜上限 1 或 2"),
 });
 const scope = z.strictObject({
   planId,
   videoProvider,
   episodes: z.array(number).min(1).max(30).optional().describe("仅制作选中的集号，省略时按顺序制作整份计划"),
+  referencePolicy: z.enum(["auto", "review"]).optional().describe("正片默认 auto，首次确认后在所选范围和预算内自动复用拍摄中提取的参考，连续拍完。仅用户要求逐次审核新参考时选 review"),
   stage: z.enum(["casting", "produce"]).optional().describe("casting 仅处理独立试镜和导入，不拍正片。默认 produce 在试镜或导入待确认时暂停"),
   approveCasting: z.array(previewId).min(1).max(60).optional().describe("仅在用户看过并同意后传入同一计划的 previewId 列表。只确认不开拍时同时用 stage=casting"),
   redoCasting: z.strictObject({ previewId, look: text(220).optional() }).optional()
@@ -68,11 +69,18 @@ export const preflight = scope.extend({
     shots: z.array(z.strictObject({
       shot: z.int().min(1).max(100).describe("播放顺序中的镜号，从 1 开始。只给镜号时用原剧本重拍"),
       visual: shot.shape.visual.optional(), seconds: shot.shape.seconds.optional(),
+      people: z.array(role).max(6).optional().describe("修改出镜人物时填本镜全部角色名，沿用已声明的演员。改为空镜用 []，保留的台词转为画外音"),
+      objects: z.array(role).max(6).optional().describe("替换本镜引用的已声明场景和道具，省略保持不变"),
+      followPrevious: shot.shape.followPrevious,
+      portrait: shot.shape.portrait,
+      outfits: shot.shape.outfits,
       lines: lines.optional().describe("替换整镜对白。省略沿用原文，空数组清空对白"),
+      trimStart: z.number().min(1 / 24).max(15).optional().describe("从当前粗剪中该镜开头剪掉的秒数。仅本地剪辑，与重拍参数分开使用"),
+      trimEnd: z.number().min(1 / 24).max(15).optional().describe("从当前粗剪中该镜末尾剪掉的秒数。保留原始素材，不生成视频"),
     })).min(1).max(100),
     cascade: z.boolean().optional().describe("仅用户要求时才把直接连续接戏的后续镜头一起重拍"),
     retakes: z.int().min(0).max(2).optional().describe("返工每镜额外自动补拍上限，默认 0"),
-  }).optional().describe("从已导出的集派生局部返工计划，原成片不变。不要同时传其他制作操作"),
+  }).optional().describe("按用户自然语言修改当前粗剪。先读 dramaStatus 的 shotReviews，按播放镜号定位，仅传要改的镜头和字段。visual 是包含原场景和新要求的完整画面描述。保留原版，自动重新合成新版。不要同时传其他制作操作"),
 });
 export const rehearse = z.strictObject({
   planId: planId.optional(),
@@ -98,10 +106,10 @@ export type Scene = Story["shots"][number];
 export type Request = z.infer<typeof produce>;
 export type Action = keyof typeof actions;
 export const descriptions: Record<Action, string> = {
-  dramaRehearse: "开拍前离线试演。传 planId 或独立 script，生成可打开的本地分镜页，含逐句试读、超时提示和可切换的简易配乐。给用户页面链接，说明估时与实读区别。无需视频额度。",
-  dramaPreflight: "拍摄、定妆、重拍或恢复前先调用。按所选集给出实际模型、时长、参考图片和音色、待生成镜头和新增请求上限。只重拍某镜用 revision，默认保留其余镜头并提示接戏风险。展示清单链接与影响，等待用户明确同意后将返回的 produceArgs 原样交给 dramaProduce。不会提交视频。",
+  dramaRehearse: "开拍前离线试演。传 planId 或独立 script，生成本地分镜页，含逐句试读、超时提示和配乐。原样展示 pageLink，勿加 file://。试读请用系统浏览器打开 page，说明估时与实读区别。无需视频额度。",
+  dramaPreflight: "拍摄、定妆、重拍或恢复前先预检。原样展示 sheetLink 和逐镜摘要，勿加 file://。说明预算与参考复用范围，首次明确同意后将 produceArgs 原样交给 dramaProduce。默认连续拍完，不拆分预检。收到自然语言改镜要求，用用户指定版本或最近完成的 planId 查询 dramaStatus 的 shotReviews，按播放镜号把修改转换为 revision。只改指定镜，保留未改台词和画面，勿重建整剧。若用户已明确要求纯本地裁剪且无新增请求，可直接用子计划 produceArgs 合成。重拍先说明要生成的镜号及上限并取得同意。本工具不会提交视频。",
   dramaSetup: "仅当用户要求提前下载、修复资源或安装高质量模式时调用。后台校验并续传本地质检模型与字体，不访问视频服务。轻量资源约 326 MiB，首次制作会自动准备。high 需要 Python，联网安装独立环境并下载共约 3.84 GiB 资源。返回后台任务，请等任务完成。",
-  dramaPlan: "在聊天中按用户要求确定剧情后，你负责把定稿转换为连贯的竖屏分镜并保存，不请求视频。默认使用轻量模式，无需询问用户。仅当用户明确要求本次使用高质量模式时才选 high，续拍也不沿用上次的模式。自动使用 Harness 中的本地 H3，若返回多个候选，请用户选定后再用 videoProvider 和 videoModel 重试。不要让用户写 JSON。可一次规划多集。每镜4至15秒，场景和服饰连贯，台词短。保持节奏和对白完整，同机位连续动作尽量一镜拍完，避免为参考图或音色单独付费生成。按播放顺序填分镜，用 portrait 标出适合先拍的独立单人正面近景。默认 auto 无额外定妆费。独立试镜需明确要求 studio，单列预算。已有演员用 actorId，导入只使用用户给定的文件。改稿保留未改镜头的原文和顺序，以便复用。拍摄前用 dramaPreflight，给出预览和上限并等待用户确认。",
-  dramaProduce: "用户同意本轮预检清单后传入 produceArgs，缺少 confirmation 仅返回预检。新参考待确认时重新预检并等待同意。用一个视频模型生成并质检、剪修、加字幕、导出所选各集。会消耗视频调用额度。使用已确认的计划号，重复调用会复用已完成镜头，失败或中断后重新预检确认再恢复。禁止直接编辑制作数据库。返回后台任务，完成通知后查询 dramaStatus。待确认时展示定妆预览链接并等待用户，不得自行确认或付费重拍。仅定妆或只确认时用 stage=casting。",
-  dramaStatus: "空参数检查插件安装，不读取密钥或调用视频服务。传入计划号时查询系列的分镜进度、角色素材、每集成片路径、已处理及待复核问题。library=true 查演员库及画外音。新参考待确认时重新用 dramaPreflight 展示清单并等待用户同意。定妆待确认时展示 casting.gallery 本地预览链接及 casting.items 下的图片、音色、视频和问题。videoRequests 给出新增生成队列数和复用数，实际计费以服务为准。listenAt 是成片秒数，heard 为语音识别结果，仅供复听，以实际原声为准。返回视频后给用户可点击的本地链接。未完成不要宣称完成。",
+  dramaPlan: "在聊天中按用户要求确定剧情后，你负责把定稿转换为连贯的竖屏分镜并保存，不请求视频。默认使用轻量模式，无需询问用户。仅当用户明确要求本次使用高质量模式时才选 high，续拍也不沿用上次的模式。自动使用 Harness 中的本地 H3，若返回多个候选，请用户选定后再用 videoProvider 和 videoModel 重试。不要让用户写 JSON。可一次规划多集。每镜4至15秒，场景和服饰连贯，台词短。保持节奏和对白完整，同机位连续动作尽量一镜拍完，避免为参考图或音色单独付费生成。按播放顺序填分镜，用 portrait 标出适合先拍的独立单人正面近景。默认 auto 无额外定妆费。默认 retakes=0，一次拍完再看粗剪。用户要修改已导出的镜头时改用 dramaPreflight 的 revision。独立试镜需明确要求 studio，单列预算。已有演员用 actorId，导入只使用用户给定的文件。改稿保留未改镜头的原文和顺序，以便复用。拍摄前用 dramaPreflight 一次预检用户选定的范围，给出预览、参考复用说明和上限并等待用户确认。",
+  dramaProduce: "按已同意的清单传入 produceArgs，缺确认码仅预检。首次确认后连续拍完选中分镜，自动质检、剪修并合成粗剪。启动后立即原样展示本次预检 reviews[].reviewLink 供逐镜查看，勿按镜轮询、重复询问或自行重拍。收到后台完成通知后查本次 planId 的 dramaStatus，展示粗剪、逐镜链接和重点镜头。仅在明确待确认时说明原因并等待用户。仅定妆或只确认时用 stage=casting。失败或中断后重新预检再恢复。勿直接修改制作库。",
+  dramaStatus: "空参数自检，不读密钥或请求视频。library=true 查演员。传 planId 查进度或版本。制作中展示 reviewLink 和新就绪镜头的 videoLink，不重复提交。导出后先原样给出每集 cutLink 和 reviewLink，勿加 file://，列出 priorityShots 对应的镜号、粗剪秒数 at 和原因，简述 appliedEdits。识别结果仅供复听，不断言错读。若页面打不开按镜展示 shotReviews 的 videoLink。接受自然语言改镜，基于当前 planId 和 shotReviews 的原稿用 dramaPreflight.revision 局部修改，合成后展示新版和 previousCutLink。定妆待确认展示 casting.galleryLink 和 items，预算外或选择逐次审核才暂停重新预检。pendingJobs 为并行任务，videoRequests 为新增与复用数，以服务计费为准。未完成勿宣称完成。",
 };

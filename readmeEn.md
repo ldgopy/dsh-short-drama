@@ -61,9 +61,19 @@ You decide the story, budget, and episodes in chat. The language model in Harnes
 
 **Rehearse locally.** Give `dramaRehearse` either a saved `planId` or a standalone `script`. A standalone read needs no H3 configuration and ignores actor import paths. Open `page` and click 全剧播放. The board uses optional `stills` for each shot, saved references, or a blocking sketch and text. Stills are for rehearsal only. Choose `calm`, `suspense` or `off` for the temporary score. The browser uses local Chinese voices when available and timed captions otherwise. `overrun` estimates dialogue length. The player reports actual speech time separately. Keep these pages private because they contain script text and local file links.
 
-**Review each batch.** Ask for `dramaPreflight` before production, casting, recovery or a reshoot. Open `sheet` to check the provider, model, durations, ordered image and voice references and actual prompts. `maxVideoRequests` and `maxVideoSeconds` cover new generations authorized in this batch, including possible retakes. Billing depends on the service. Pending casting limits the batch to that stage. The response lists up to 20 detailed rows and summarizes the complete scope in `episodes`.
+**Review each batch.** Ask for `dramaPreflight` before production, casting, recovery or a reshoot. Open `sheetLink` to review each shot in playback order, including dialogue, cast, props, duration and any retained footage. Check the provider, model, ordered image and voice references and actual prompts. `maxVideoRequests` and `maxVideoSeconds` cover new generations authorized in this batch, including possible retakes. Billing depends on the service. Pending casting limits the batch to that stage. The response lists up to 20 detailed rows. The sheet includes all rows.
 
-After you agree, the assistant passes the returned `produceArgs` unchanged to `dramaProduce`. Without `confirmation` the tool only previews. Changes to the scope or progress require another check. If a new portrait, voice or continuity frame changes the next request, production pauses before submission. Review the updated sheet before continuing. The assistant obtains consent in chat and the plugin checks the request against the sheet.
+**If an old link fails**, ask for another preflight and use the returned Markdown link unchanged. Adding `file://` prevents Harness from recognizing the local file. The sheet embeds up to 12 MiB of footage and references. Open `sheet` in a system browser for larger files. The rehearsal link `pageLink` also supports reading every shot with scripting disabled. Open `page` in a browser for playback. Keep both files private.
+
+After you approve the budget and reference reuse, the assistant passes `produceArgs` unchanged to `dramaProduce`. The default `referencePolicy: "auto"` covers the selected episodes through export. The same provider can receive portraits, outfits, voices, props and continuity frames extracted during production. Choose `referencePolicy: "review"` during preflight to review changed references before submission.
+
+Without `confirmation` the tool only previews. Approval covers specific episodes, shots, attempts and model settings. An unbudgeted cache miss pauses production. Changes and interrupted runs require fresh preflight. Auditions, imports and paid replacement of lost jobs still need separate approval.
+
+**Review while shooting.** Open an episode from `reviewLinks` at startup or get its `reviewLink` from `dramaStatus`. Each downloaded shot appears before quality checks finish. Reopen the sidebar to refresh, or open the page in a browser for automatic updates while playback is idle. The page embeds up to 21 MiB of video. For larger clips use a system browser or the individual `shotReviews[].videoLink` links.
+
+**Review the cut.** Open `cutLink` for the full-size V1 cut with titles, captions and mixed audio. Check `priorityShots` against the original clips and listen before deciding which shots to reshoot. In a browser, click a shot time to seek in the cut. `plannedEdits` are pending and `appliedEdits` are in the exported version.
+
+**Edit in conversation.** Ask “Trim half a second from the start of shot 2 and a quarter second from the end. Keep the other shots and show me V2.” The assistant uses `revision` with the current plan ID. `trimStart` and `trimEnd` refer to seconds in the current cut, rounded to 24 fps. Local trims require no new generation and cannot be combined with reshoot parameters for the same shot. Compare versions with `previousCutLink` and continue from the desired version.
 
 **Fix one shot.** Ask “Correct the price in shot 3 to 9.90. Keep every other shot. Show the dialogue changes, continuity risks and maximum extra requests before shooting.” For a completed episode, supply the original plan ID to `dramaPreflight` with this field.
 
@@ -139,7 +149,7 @@ Look for `planId`, `quality: "light"`, and `submitted: false`. The two shots plu
 
 > Run dramaPreflight on episode 1 and show the model, references and request limit. Wait for my approval.
 
-After reviewing the sheet, confirm the batch. Review any new references if production pauses.
+After reviewing the sheet and reference policy, confirm the whole batch.
 
 > Produce episode 1 using that plan ID. When it finishes, give me the MP4 link and separate automatic fixes from items I should review.
 
@@ -149,12 +159,14 @@ After reviewing the sheet, confirm the batch. Review any new references if produ
 
 ## Control costs
 
-The retake limit is saved with the plan. The default is one retake per shot. **Check `maxVideoRequests` before starting production.**
+Up to two independent first takes can run at once. Shots that need earlier references wait for them. Playback order stays the same. Set `H3_CONCURRENCY` from 1 to 4 before starting Harness, using 1 for services that accept only one job. Speed depends on provider capacity. Submitted jobs can complete after cancellation and are reused on resume.
+
+New plans default to one take per shot and local repairs before review. Automatic retakes require an explicit allowance. Existing plans retain their saved limits. **Check `maxVideoRequests` before starting production.**
 
 | Request | Retakes per shot | Maximum requests for 10 shots |
 | --- | ---: | ---: |
-| “Disable retakes. Use local editing only after each shot.” | 0 | 10 |
-| “Use the defaults.” | 1 | 20 |
+| “Use the defaults and show me the rough cut.” | 0 | 10 |
+| “Allow one automatic retake per shot.” | 1 | 20 |
 | “Allow up to two retakes per shot.” | 2 | 30 |
 
 These limits assume no reuse. After production, `videoRequests.queued` counts newly queued generation requests, while `videoRequests.reused` counts reused tasks or clips. Providers may charge by duration or other factors. Check the provider's bill for actual costs.
@@ -170,11 +182,14 @@ flowchart TD
     F -->|Yes| G[Prepare the next take]
     G --> B
     F -->|No| H[Select a take and extract references]
+    H --> I[Update shot previews and review priorities]
+    I --> J[Repair and assemble the rough cut after all shots are ready]
+    J --> K[Revise selected shots and export another version]
 ```
 
 - **Reuse footage.** Resuming the same plan keeps completed shots. Edits to the title, retake budget, or other episodes can still reuse footage when the service, model, episode, shot position, take number, and generation parameters match. Changes to dialogue, duration, images, or voices may require a new take and affect later shots.
 - **Repair locally.** The editor can mute isolated extra speech and trim frozen edges or brief flash frames without dialogue. If a stray introduction runs into the first scripted line, it checks the opening words, character timestamps, and an audible pause before separating them. Muting also silences ambient sound.
-- **Flag uncertain readings.** Minor homophone differences can keep the scripted subtitles and receive a listening note. Changed numbers or negatives, missing lines, mixed speech, pronunciation errors, long frame gaps, and strong signs of face or voice drift may trigger a retake.
+- **Flag uncertain readings.** Light mode checks Mandarin pronunciation across an entire line. Close readings can be flagged for listening without a retake. High quality keeps the stricter checks. Changed numbers or negatives, missing lines, mixed speech, pronunciation errors, long frame gaps, and strong signs of face or voice drift may trigger a retake.
 - **Avoid duplicate captions.** When several frames establish a subtitle position, OCR checks that area again for missed text. Captions matching the script and timing stay in place. New captions can move to avoid other text. Uncertain frames remain in the review report.
 
 For a documentary or single narrator, put only the spoken text in `lines`, describe the voice in `cast[].voice`, and keep visual directions concise. The plugin separates narration and visual instructions in the prompt. It prefers punctuation when splitting captions and adjusts line breaks and font size for long titles.
@@ -189,7 +204,7 @@ Ask Harness to plan in playback order. For example, open on two people arguing, 
 | `studio` | Audition visible characters missing portraits in the selected episodes and wait for approval | One six-second clip per missing actor |
 | `reuse` | Require a named actor, local source or inherited portrait for each visible character | None |
 
-Mark a preferred independent close-up with `portrait: true`. Use `false` for a hidden face or a shot that must stay in sequence. Scheduling respects `followPrevious`, outfit changes and references to props that have yet to be established. The planned `shootOrder` can change based on available references. A resumed episode keeps its actual shooting order. Auto mode reports a missing opportunity in `notes` and stays within the episode budget.
+Mark a preferred independent solo close-up with `portrait: true`. Use `false` for a hidden face or a shot that must stay in sequence. The planner corrects `true` to `false` for empty shots, group shots and continuations, then records the correction in `notes`. Scheduling respects `followPrevious`, outfit changes and references to props that have yet to be established. The planned `shootOrder` can change based on available references. A resumed episode keeps its actual shooting order. Auto mode reports a missing opportunity in `notes` and stays within the episode budget.
 
 **Audition and approve**
 

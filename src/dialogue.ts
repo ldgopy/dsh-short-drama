@@ -82,11 +82,11 @@ export function sameReading(heard: string, expected: string) {
 }
 
 // 逐字编辑距离。片段匹配保留原文起止位置，重复台词只向后查找。
-function align(words: string, source: string, partial = true) {
+function align<T extends string | string[]>(words: T, source: T, partial = true) {
   const n = words.length,
     m = source.length;
   if (!n || !m) return { score: !partial && !n && !m ? 1 : 0, start: 0, end: 0 };
-  const index = source.indexOf(words);
+  const index = typeof source === "string" && typeof words === "string" ? source.indexOf(words) : -1;
   if (partial && index !== -1) return { score: 1, start: index, end: index + n };
   const row = new Int32Array(m + 1);
   const from = new Int32Array(m + 1);
@@ -116,6 +116,21 @@ function align(words: string, source: string, partial = true) {
     }
   }
   return { score: +(1 - row[end] / (partial ? n : Math.max(n, m))).toFixed(3), start: from[end], end };
+}
+
+const phones = (s: string) => pinyin(s, { type: "array", toneType: "none" });
+
+// 轻量识别常把古文拆成多段、写成同音字。整句近音只用于决定是否补拍，不提升声纹可信度。
+export function closeReading(expected: string, heard: string) {
+  const text = normalize(expected), transcript = normalize(heard);
+  if (text.length < 8 || !/^[\u3400-\u9fff]+$/u.test(text + transcript)) return false;
+  const protectedWords = /[零〇一二三四五六七八九十百千万亿两不没未别无莫非否勿]/g;
+  if (text.match(protectedWords)?.join("") !== transcript.match(protectedWords)?.join("")) return false;
+  const hit = align(phones(text), phones(transcript));
+  // 整句需基本读全，明显的前后杂音、漏句和额外长段不豁免。
+  const tolerance = Math.min(2, Math.floor(text.length / 14));
+  return hit.start + transcript.length - hit.end <= 2 &&
+    Math.round((1 - hit.score) * text.length) <= tolerance;
 }
 
 export function compare(shot: Shot, segments: Segment[]) {
@@ -222,6 +237,25 @@ export function compare(shot: Shot, segments: Segment[]) {
   };
 }
 export type DialogueReport = ReturnType<typeof compare>;
+
+// 剪辑时仅为逐音节完全对应的缺字区段恢复原稿。保留原始识别、质检和复听记录。
+export function restoreCaptions(shot: Shot, speech: DialogueReport["speech"]) {
+  if (shot.quality !== "light" || !shot.dialogue || !speech.some((s) => !s.caption) ||
+      speech.some((s) => s.mixed || s.suspected)) return;
+  const text = normalize(shot.dialogue.join(""));
+  if (!closeReading(text, speech.map((s) => s.text).join(""))) return;
+  const expected = phones(text);
+  let cursor = 0;
+  for (const part of speech) {
+    const words = normalize(part.text);
+    const hit = align(phones(words), expected.slice(cursor));
+    if (hit.score < 0.8) continue;
+    if (!part.caption && !part.extra && words.length >= 3 && hit.score === 1 && hit.start === 0)
+      part.caption = text.slice(cursor, cursor + hit.end);
+    cursor += hit.end;
+  }
+}
+
 export type Report = DialogueReport & {
   id: string;
   frames: Vision["frames"];

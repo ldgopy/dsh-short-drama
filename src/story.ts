@@ -80,8 +80,11 @@ export function validate(script: Script) {
         throw Error(prefix + " 超过单镜 3 个音色或 9 张参考图的上限");
       for (const role of [...shot.people, ...speakers]) if (!cast.has(role)) throw Error(prefix + " 未声明角色 " + role);
       for (const item of shot.objects) if (!objects.has(item)) throw Error(prefix + " 未声明场景或道具 " + item);
-      if (shot.portrait && (shot.people.length !== 1 || shot.followPrevious))
-        throw Error(prefix + " 提前定妆需要独立单人镜头");
+      // 提前定妆只是排程偏好。保留原分镜与接戏关系，在计算计划号之前纠正冲突标记。
+      if (shot.portrait && (shot.people.length !== 1 || shot.followPrevious)) {
+        shot.portrait = false;
+        notes.push(prefix + " 不是独立单人镜头，已取消提前定妆，保留原分镜");
+      }
       unique(shot.outfits ?? [], (o) => o.who);
       for (const o of shot.outfits ?? []) if (!shot.people.includes(o.who) || !wardrobe(script, shot, o.who))
         throw Error(prefix + " 角色未出镜或未声明该套服装 " + o.who + " " + o.name);

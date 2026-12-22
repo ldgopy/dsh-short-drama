@@ -21,6 +21,11 @@ const { db } = await import("../lib/storage.js");
 const { rankPortraits } = await import("../lib/vision.js");
 const { summary } = await import("../lib/status.js");
 const { parameters } = await import("../lib/h3.js");
+const { closeReading, compare, restoreCaptions } = await import("../lib/dialogue.js");
+const { independentShots, prepareShot } = await import("../lib/shoot.js");
+const { checklist } = await import("../lib/preflight.js");
+const { trimTake } = await import("../lib/revision.js");
+const { hash } = await import("../lib/content.js");
 const { importAsset } = await import("../lib/imports.js");
 after(() => {
   db.close();
@@ -35,6 +40,77 @@ const shot = (names, visual = "面对镜头", rest = {}) => ({ people: names, se
 const story = (shots, extra = {}) => plan.parse({ title: "测试", style: "写实", cast, retakes: 0,
   episodes: [{ number: 1, title: "试拍", shots }], ...extra });
 const scenes = [shot(people), shot(["周岚"], "正面近景"), shot(["陈功"], "正面近景"), shot(people, "两人握手", { followPrevious: true })];
+
+test("local trim counts only frames left after automatic repairs", () => {
+  const keep = [[0.5, 2], [2.25, 4], [5, 6]];
+  assert.deepEqual(trimTake(keep, 1.75, 1), [[2.5, 4]]);
+  assert.deepEqual(trimTake(keep, 0.5, 1.25), [[1, 2], [2.25, 3.75]]);
+  assert.throws(() => trimTake(keep, 3, 1.25), /至少保留一帧/);
+});
+
+test("a close Mandarin reading can avoid a retake, without ignoring omissions, negations or prices", () => {
+  assert(closeReading("壬戌之秋，七月既望。苏子与客，泛舟游于赤壁之下。", "人蓄之秋七月寄望苏子与客泛舟由于赤壁之下"));
+  assert(closeReading("其声呜呜然，如怨如慕，如泣如诉。", "其声污污染如愿如目如气如诉"));
+  assert(!closeReading("清风徐来水波不兴", "清风徐来"));
+  assert(!closeReading("清风徐来水波不兴", "清风徐来水波步兴"));
+  assert(!closeReading("本来是四十块今天只要三十元", "本来是四十块今天只要四十元"));
+  assert(!closeReading("请到三楼办事", "请到伞楼办事"));
+  assert(!closeReading("清风徐来水波不兴", "镜头开始从右向左清风徐来水波不兴"));
+});
+
+test("rendering restores exact phonetic segments from the script while retaining review evidence", () => {
+  const s = story([shot([], "江面", { lines: [{ who: "周岚", text: "其声呜呜然，如怨如慕，如泣如诉。" }] })]);
+  const { request } = makeShot(s, s.episodes[0], 0, 0, new Map());
+  const lines = ["其声污污染", "如愿如目", "如气如诉"].map((text, i) => ({ text, start: i, end: i + 1 }));
+  const review = compare(request, lines);
+  const edit = structuredClone(review.speech);
+  restoreCaptions(request, edit);
+  assert.deepEqual(edit.map((s) => s.caption), ["其声呜呜然", "如怨如慕", "如泣如诉"]);
+  assert(review.unmatched.length > 0);
+  assert.equal(review.speech[0].caption, undefined);
+  restoreCaptions({ ...request, quality: "high" }, review.speech);
+  assert.equal(review.speech[0].caption, undefined);
+});
+
+test("lookahead skips dependencies even when it passes over a blocked shot", () => {
+  const speaker = { lines: [{ who: "陈功", text: "走吧" }] };
+  const s = story([shot(["周岚"]), shot(people, "同框", speaker), shot([], "江面", speaker),
+    shot([], "空镜", { objects: ["小舟"] }), shot([], "船上", { objects: ["小舟"] }),
+    shot([], "接戏", { followPrevious: true }), shot([], "星空")],
+  { objects: [{ name: "小舟", look: "木船" }] });
+  const e = s.episodes[0], order = e.shots.map((_, i) => i);
+  assert.deepEqual(independentShots(e, order, 0, new Map()), [3, 6]);
+  const refs = new Map([["陈功", { voice: "voice" }], ["小舟", { picture: "boat" }]]);
+  assert.deepEqual(independentShots(e, order, 0, refs), [2, 3, 4, 6]);
+  assert.deepEqual(independentShots(e, order, 1, refs), [2, 3, 4, 6]);
+});
+
+test("continuous approval binds the script, selected episode, attempt, cache and pending jobs", async () => {
+  const { planId } = await save(story([shot(["周岚"], "初见"), shot(["周岚"], "挥手"), shot([], "孤岛")], { retakes: 1 }));
+  const series = readPlan(planId), e = series.script.episodes[0];
+  const auto = await checklist(series, { planId });
+  const review = await checklist(series, { planId, referencePolicy: "review" });
+  assert.notEqual(auto.report.confirmation, review.report.confirmation);
+  const photo = join(root, "auto.png");
+  await sharp({ create: { width: 80, height: 80, channels: 3, background: "red" } }).png().toFile(photo);
+  const { id: picture } = await importAsset(photo);
+  const refs = new Map([["周岚", { picture }]]);
+  assert.deepEqual(auto.prepare(1, 1, 0, refs).shot.generate.images, [picture]);
+  assert.equal(review.prepare(1, 1, 0, refs), undefined);
+  assert.equal(auto.prepare(1, 1, 1, refs).reuseOnly, false);
+  assert.throws(() => auto.prepare(2, 1, 0, refs), /超出本轮清单/);
+  assert.throws(() => auto.prepare(1, 1, 2, refs), /超出本轮清单/);
+  const shot2 = prepareShot(planId, series, e, 1, 0, new Map());
+  db.prepare("insert into shots(key,state) values (?, 'polling')").run(hash([process.env.DRAMA_VIDEO_URL, parameters(shot2)]));
+  series.episodes[1] = { order: [0, 1, 2], takes: [], attempts: [], current: 52, pendingJobs: { 3: 53 } };
+  const resumed = await checklist(series, { planId });
+  assert.equal(resumed.report.maxVideoRequests, 3);
+  assert.deepEqual(resumed.rows.map((r) => r.jobId), [52, undefined, 53]);
+  assert.equal(resumed.prepare(1, 1, 0, new Map()).reuseOnly, true);
+  assert.equal(resumed.prepare(1, 1, 0, refs), undefined);
+  assert.equal(resumed.prepare(1, 2, 0, refs), undefined);
+  assert.equal(resumed.prepare(1, 2, 1, refs).reuseOnly, false);
+});
 
 test("shoot independent portraits first, preserve playback, anchors and original seeds", async () => {
   const script = story(scenes);
@@ -63,6 +139,27 @@ test("do not detach a continuation, borrow a different outfit, expose a hidden f
   assert.deepEqual(shootOrder(s, s.episodes[0], new Map([["门卡", { picture: "card" }]])), [4, 0, 1, 2, 3, 5]);
   s.episodes[0].shots[2].outfits[0].name = "未定义";
   assert.throws(() => validate(s), /服装/);
+});
+
+test("misplaced portrait hints are corrected before scheduling, hashing or building requests", async () => {
+  const shots = [shot([], "江面", { portrait: true }), shot(people, "同舟", { portrait: true }),
+    shot(["周岚"], "转身", { portrait: true, followPrevious: true, lines: [{ who: "周岚", text: "等我" }] }),
+    shot(["陈功"], "正脸", { portrait: true }), shot(["周岚"], "正脸", { portrait: true })];
+  const saved = await save(story(shots));
+  assert.equal(saved.maxVideoRequests, 5);
+  assert.deepEqual(saved.episodes[0].shootOrder, [1, 5, 4, 2, 3]);
+  assert.deepEqual(saved.notes.map((n) => n.split(" ")[0]), ["第1集第1镜", "第1集第2镜", "第1集第3镜"]);
+  const corrected = shots.map((s, i) => i < 3 ? { ...s, portrait: false } : s);
+  assert.equal(saved.planId, (await save(story(corrected))).planId);
+  const { script } = readPlan(saved.planId);
+  const episode = script.episodes[0];
+  assert.deepEqual(episode.shots, story(corrected).episodes[0].shots);
+  const { request } = makeShot(script, episode, 2, 0, new Map(), "anchor");
+  assert.equal(request.portrait, undefined);
+  assert.equal(request.anchor, "anchor");
+  assert.deepEqual(request.dialogue, ["等我"]);
+  assert.throws(() => validate(story([shots[2]])), /首镜不能接上镜/);
+  assert.throws(() => validate(story([shot(["陌生人"], "近景", { portrait: true })])), /未声明角色/);
 });
 
 test("H3 receives angle and outfit images with room reserved for every actor, prop and anchor", () => {
@@ -173,7 +270,10 @@ test("preflight lists only effective image and voice references in wire order, i
   assert.equal(info.maxVideoRequests, 3);
   assert.equal(info.maxVideoSeconds, 12);
   assert.deepEqual(info.shots[0].references.map((v) => v.file), [original, sample.file]);
-  assert.match(readFileSync(info.sheet, "utf8"), /<audio/);
+  const sheet = readFileSync(info.sheet, "utf8");
+  assert.match(sheet, /<audio src="data:audio\/wav;base64,/);
+  assert.match(sheet, /<img [^>]*src="data:image\/jpeg;base64,/);
+  assert.doesNotMatch(JSON.stringify(info), /;base64,/);
   assert.equal(rehearsal({ planId, music: "off" }).illustrated, 1);
   const board = rehearsal({ planId, music: "calm", stills: [{ image: picture, episode: 1, shot: 1 }] });
   assert(!readFileSync(board.page, "utf8").includes("media" + series.refs[0][1].picture.slice(6)));
@@ -192,4 +292,39 @@ test("preflight lists only effective image and voice references in wire order, i
   assert.throws(() => parameters(prepared, true), /已停止上传/);
   rmSync(original);
   await assert.rejects(preview({ planId }), /素材缺失/);
+});
+
+test("the full sheet previews retained clips in playback order within a bounded inline size", async () => {
+  const { preview } = await import("../lib/preflight.js");
+  const { planId } = await save(story([shot([], "江面"), shot([], "月亮"), shot([], "天空")]));
+  const series = readPlan(planId);
+  const videos = [join(root, "月夜 1.mp4"), join(root, "月夜 2.mp4")];
+  writeFileSync(videos[0], "small");
+  writeFileSync(videos[1], Buffer.alloc(12 * 1024 * 1024));
+  const takes = [2, 1, 3].map((n) => {
+    const key = "take-" + n;
+    db.prepare("insert into shots(key, file, state) values(?, ?, 'ready')").run(key, videos[n - 1] ?? join(root, "missing.mp4"));
+    const result = db.prepare("insert into jobs(plan, keys) values(?, ?)").run(
+      JSON.stringify({ shots: [{ id: "shot" + n }] }), JSON.stringify([key]));
+    return { jobId: result.lastInsertRowid, cost: n === 2 ? 20 : 0, retake: n === 2,
+      problems: n === 2 ? ["对白镜头无声"] : [], edits: n === 1 ? ["修剪片尾冻结"] : [], keep: [[0, 4]] };
+  });
+  series.episodes[1] = { order: [1, 0, 2], takes, attempts: [] };
+  writePlan(planId, series);
+  const info = await preview({ planId });
+  const html = readFileSync(info.sheet, "utf8");
+  assert.equal(info.maxVideoRequests, 0);
+  assert.deepEqual(info.shots.map((s) => s.video), [...videos, undefined]);
+  assert.match(info.shots[0].videoLink, /第 1 集第 1 镜原片/);
+  assert.match(html, /<video [^>]*src="data:video\/mp4;base64,c21hbGw="/);
+  assert.match(html, /<video [^>]*src="file:\/\/\/[^"]+2.mp4"/);
+  assert.match(html, /原片缺失或未就绪/);
+  assert(html.length < 20000);
+  const { episodes: [episode] } = summary(planId);
+  assert.deepEqual(episode.priorityShots, [2]);
+  assert.equal(episode.shotReviews[0].state, "待剪修");
+  assert.equal(episode.shotReviews[1].state, "重点复核");
+  assert.equal(episode.shotReviews[2].state, "原片缺失");
+  assert.deepEqual(episode.shotReviews.map((s) => s.video), [...videos, undefined]);
+  assert.equal(episode.reviewPage, info.reviews[0].reviewPage);
 });

@@ -4,10 +4,26 @@ import { hash } from "./content.ts";
 import { asset, writeAtomic } from "./media.ts";
 import { output } from "./storage.ts";
 import type { CastingItem } from "./plans.ts";
+import type { Scene } from "./contract.ts";
 import { getJob } from "./jobs.ts";
 
 export const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 export const url = (file: string) => escape(pathToFileURL(file).href);
+// Harness 的聊天链接用绝对路径，file: 会被当成外部网址。HTML 内的本机媒体仍用 file:。
+export function fileLink(label: string, file: string) {
+  const path = file.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A\//, "$1:/");
+  return `[${label}](<${path}>)`;
+}
+
+// Harness 静态预览会移除脚本和链接，分镜正文必须能独立阅读。
+export function sceneText(scene: Scene) {
+  const cast = scene.people.length ? "出镜　" + scene.people.join("、") : "空镜";
+  const info = [cast, scene.objects.length && "场景与道具　" + scene.objects.join("、"), scene.followPrevious && "接上镜"];
+  const lines = scene.lines.map(({ who, text }) =>
+    `<div><b>${escape(who)}${scene.people.includes(who) ? "" : "（画外音）"}</b>　${escape(text)}</div>`);
+  return `<p>${escape(scene.visual)}</p><small>${escape(info.filter(Boolean).join("　·　"))}</small>
+    <blockquote>${lines.join("") || "无对白"}</blockquote>`;
+}
 const angles = { front: "正面", left: "左侧", right: "右侧" };
 
 function card(item: CastingItem) {

@@ -1,13 +1,15 @@
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { auditionShot, castingSelection, selectedCasting } from "./casting.ts";
 import { hash } from "./content.ts";
-import { produce, type Preflight, type Request } from "./contract.ts";
+import { produce, type Preflight, type Request, type Scene } from "./contract.ts";
 import { previousFrame } from "./edit.ts";
+import { publish, screening } from "./dailies.ts";
 import { host, parameters } from "./h3.ts";
-import { getJob } from "./jobs.ts";
-import { writeAtomic } from "./media.ts";
+import { getJob, sourceTask, status } from "./jobs.ts";
+import { mediaType, writeAtomic } from "./media.ts";
 import { lockPlan, playback, readPlan, type Series } from "./plans.ts";
-import { escape, url } from "./preview.ts";
+import { escape, fileLink, sceneText, url } from "./preview.ts";
 import { fork, selectStories } from "./revision.ts";
 import { cached, orderFor, prepareShot } from "./shoot.ts";
 import type { Shot } from "./spec.ts";
@@ -42,9 +44,10 @@ function describe(shot: Shot, refs: Library) {
   }));
 }
 
-// 同一计划锁内重算完整请求。仅允许清单中的请求，已经存在的缓存可以无提交复用。
+// 在计划锁内重算清单。正片按集、镜和轮次逐项授权，不把缓存或未用的补拍额度挪给其他镜头。
 export async function checklist(series: Series, input: Request) {
   const { confirmation: _, ...scope } = produce.parse(input);
+  const referencePolicy = scope.referencePolicy ?? "auto";
   const { script } = series;
   const model = process.env.DRAMA_VIDEO_MODEL;
   if (!model || !host || (script.videoModel && script.videoModel !== model)) throw Error("请恢复原视频服务和模型");
@@ -53,6 +56,7 @@ export async function checklist(series: Series, input: Request) {
   const refs = new Map(series.refs);
   const rows: Row[] = [];
   const allowed = new Set<string>();
+  const slots = new Map<string, { request: string; seconds: number; seed: number }>();
   const { redoCasting: redo, approveCasting: approvals, replaceLost, attach } = scope;
   if ((attach && replaceLost) || ((attach || replaceLost) && (redo || approvals))) throw Error("请单独预检恢复操作");
   const recover = attach ?? replaceLost;
@@ -65,7 +69,12 @@ export async function checklist(series: Series, input: Request) {
     const requests = shots.map((s, i) => {
       const p = parameters(s);
       const reuse = !replacement && cached(s);
-      if (!reuse) allowed.add(hash(p));
+      if (!reuse) {
+        const request = hash(p);
+        allowed.add(request);
+        if (row.episode && row.shot)
+          slots.set([row.episode, row.shot, offset + i].join("/"), { request, seconds: row.seconds, seed: p.seed });
+      }
       return { attempt: offset + i + 1, seed: p.seed, prompt: p.prompt, cached: reuse };
     });
     rows.push({ ...row, references: shots.length ? describe(shots[0], refs) : [], requests,
@@ -99,7 +108,7 @@ export async function checklist(series: Series, input: Request) {
       }
       const next = order[kept.size] === i;
       const attempts = next && p ? p.attempts : [];
-      const current = next ? p?.current : undefined;
+      const current = (next ? p?.current : undefined) ?? p?.pendingJobs?.[i + 1];
       const offset = attempts.length + Number(!!current);
       const previous = kept.get(i - 1);
       const anchor = scene.followPrevious && previous ? await previousFrame(previous) : undefined;
@@ -121,55 +130,120 @@ export async function checklist(series: Series, input: Request) {
       pending: group.flatMap((r) => r.shot && r.reason !== "保留" ? [r.shot] : []),
       maxVideoRequests: group.reduce((sum, r) => sum + r.maxVideoRequests, 0) };
   }) : [];
-  const confirmation = "ok" + hash(["shoot1", host, model, scope, series, rows, [...allowed]]).slice(0, 32);
+  // 只按已选剧本重建请求，不接受调用方传入的提示词或生成参数。新素材只来自本轮选片与接戏。
+  function prepare(episode: number, index: number, attempt: number, library: Library, anchor?: string) {
+    const story = selected.find((s) => s.number === episode);
+    if (!filming || !story?.shots[index] || attempt < 0 || attempt > script.retakes) throw Error("镜头超出本轮清单");
+    const shot = prepareShot(scope.planId, series, story, index, attempt, library, anchor);
+    const slot = slots.get([episode, index + 1, attempt].join("/"));
+    const paid = slot && slot.seconds === shot.generate!.duration &&
+      (referencePolicy === "auto" ? slot.seed === shot.generate!.seed : slot.request === hash(parameters(shot)));
+    if (!paid && !cached(shot)) return;
+    return { shot, reuseOnly: !paid };
+  }
+  const confirmation = "ok" + hash(["shoot2", host, model, scope, series, rows, [...allowed]]).slice(0, 32);
   const maxVideoRequests = rows.reduce((sum, r) => sum + r.maxVideoRequests, 0);
   const maxVideoSeconds = rows.reduce((sum, r) => sum + r.maxVideoRequests * r.seconds, 0);
-  return { allowed, rows, report: {
+  const localEdit = series.revision && !series.revision.remake.length && !maxVideoRequests;
+  const policy = !filming ? "本轮仅处理定妆，不提交正片。" : localEdit ? "仅使用现有原片，在本机剪辑并重新合成。" : referencePolicy === "review"
+    ? "新参考改变请求时，提交前会暂停并要求再次预检。"
+    : "确认后连续制作所选分镜，自动将本计划中提取的人像、服装、音色、道具和接戏帧用于后续镜头并发送给同一视频服务，不再逐次询问。超出清单预算会暂停。";
+  return { allowed, prepare, rows, report: {
     planId: scope.planId, videoProvider: script.videoProvider, videoModel: model, backend: script.backend,
     stage: filming ? "produce" : "casting", maxVideoRequests, maxVideoSeconds, submitted: false,
     episodes, revision: series.revision, confirmation, produceArgs: { ...scope, confirmation },
-    note: "上限只计本轮新增视频生成，含可能的自动补拍，不代表金额。命中缓存不新增。新参考改变请求时，提交前会暂停并要求再次预检。",
+    referencePolicy,
+    note: "上限只计本轮新增视频生成，不代表金额。命中缓存不新增。" + policy + (filming ?
+      (script.retakes ? "本计划允许每镜最多自动补拍 " + script.retakes + " 次。" : "本轮不自动补拍，剪修后先交付粗剪与逐镜质检。") : ""),
   } };
 }
 
-function sheet(title: string, { rows, report }: Awaited<ReturnType<typeof checklist>>) {
+type PreviewRow = Row & { scene?: Scene; video?: string };
+
+// 只给展示层补充分镜和已选原片，避免把本机播放路径或预览格式纳入确认码。
+function previewRows(series: Series, rows: Row[]): PreviewRow[] {
+  const stories = new Map(series.script.episodes.map((e) => [e.number, e.shots]));
+  return rows.map((row) => {
+    if (!row.episode || !row.shot) return row;
+    const scene = stories.get(row.episode)![row.shot - 1];
+    if (row.reason === "保留" && row.jobId) {
+      try {
+        return { ...row, scene, video: sourceTask(row.jobId, "shot" + row.shot).file };
+      } catch {
+        return { ...row, scene, pending: ["原片缺失或未就绪，仅显示分镜"] };
+      }
+    }
+    return { ...row, scene };
+  });
+}
+
+function sheet(title: string, rows: PreviewRow[], report: Awaited<ReturnType<typeof checklist>>["report"]) {
   const file = join(output, "preflight-" + report.confirmation + ".html");
+  // 侧栏的沙箱允许 data: 媒体，不允许 file:。限制内嵌总量，给长剧本和提示词留出空间。
+  let remaining = 12 * 1024 * 1024;
+  let external = false;
+  function source(path: string) {
+    const mime = mediaType(path);
+    const bytes = statSync(path, { throwIfNoEntry: false })?.size;
+    if (bytes && bytes <= remaining && /^(image|audio|video)\//.test(mime)) {
+      remaining -= bytes;
+      return "data:" + mime + ";base64," + readFileSync(path, "base64");
+    }
+    external = true;
+    return url(path);
+  }
   const revision = report.revision;
-  const differences = revision?.changes.map(({ shot, before, after }) => {
+  const differences = revision?.changes.map(({ shot, before, after, trimStart, trimEnd }) => {
     function line(scene: typeof before) {
       const lines = scene.lines.map((l) => l.who + "「" + l.text + "」").join(" ") || "无对白";
       return escape(scene.seconds + " 秒 · " + scene.visual + " · " + lines);
     }
+    if (trimStart || trimEnd)
+      return `<h3>第 ${shot} 镜 · 本地剪辑</h3><p>从当前粗剪剪去开头 ${trimStart ?? 0} 秒、结尾 ${trimEnd ?? 0} 秒，保留原片。</p>`;
     return "<h3>第 " + shot + " 镜</h3><p>原稿　" + line(before) + "</p><p>本次　" + line(after) + "</p>";
   });
+  const index = rows.filter((r) => r.shot).map((r) =>
+    `<a href="#ep${r.episode}-shot${r.shot}">第 ${r.episode} 集 · 第 ${r.shot} 镜</a>`);
   const cards = rows.map((row) => {
     const figures = row.references?.map((ref, i) => {
-      const path = url(ref.file);
-      return `<figure>${ref.type === "audio" ? `<audio src="${path}" controls preload="none"></audio>` :
-        `<a href="${path}"><img loading="lazy" src="${path}" alt=""></a>`}
+      const src = source(ref.file);
+      return `<figure>${ref.type === "audio" ? `<audio src="${src}" controls preload="none"></audio>` :
+        `<a href="${url(ref.file)}"><img loading="lazy" src="${src}" alt="${escape(ref.label)}"></a>`}
         <figcaption>${i + 1} · ${escape(ref.label)}</figcaption></figure>`;
     });
-    return `<section><h2>${row.episode ? `第 ${row.episode} 集 · 第 ${row.shot} 镜　` : ""}${escape(row.reason)}
-      <small>${row.seconds} 秒 · 最多新增 ${row.maxVideoRequests} 次</small></h2>
-      <p>${escape(row.visual)}</p>${row.jobId ? "任务 " + row.jobId : ""}
-      <div>${figures?.join("") || (row.requests?.length ? "无图片或音色上传" : "")}</div>
+    const label = row.shot ? `第 ${row.episode} 集 · 第 ${row.shot} 镜` : escape(row.reason);
+    return `<section${row.shot ? ` id="ep${row.episode}-shot${row.shot}"` : ""}>
+      <h2>${label}<small>${row.seconds} 秒</small></h2>
+      ${row.scene ? sceneText(row.scene) : `<p>${escape(row.visual)}</p>`}
+      ${row.video ? `<figure><video controls preload="metadata" src="${source(row.video)}" aria-label="${label} 原片"></video><figcaption>已选原片 · 未剪辑</figcaption></figure>` : ""}
+      <small>${row.shot ? escape(row.reason) + " · " : ""}最多新增 ${row.maxVideoRequests} 次${row.jobId ? " · 任务 " + row.jobId : ""}</small>
+      <div class="refs">${figures?.join("") || (row.requests?.length ? "无图片或音色上传" : "")}</div>
       <aside>${escape(row.pending?.join(" · ") ?? "")}</aside>
       ${row.requests?.map((r) => `<details><summary>${r.cached ? "复用" : "生成"} · 第 ${r.attempt} 次 · 种子 ${r.seed}</summary>
         <pre>${escape(r.prompt)}</pre></details>`).join("")}</section>`;
   });
   writeAtomic(file, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; media-src file:; style-src 'unsafe-inline'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: file:; media-src data: file:; style-src 'unsafe-inline'; base-uri 'none'">
 <title>拍前清单 · ${escape(title)}</title><style>
-body{max-width:1100px;margin:auto;padding:4vw;background:#151a1d;color:#faf4e9;font:16px/1.65 system-ui;overflow-wrap:anywhere}
-section{border-top:1px solid #465152;padding:1rem 0}small,strong{display:block;color:#8be3ca}aside{color:#ffc085}
-div{display:flex;flex-wrap:wrap;gap:1rem}figure{margin:0}img{height:220px;max-width:100%;object-fit:contain}
-audio{width:220px}summary{cursor:pointer}pre{white-space:pre-wrap;color:#d9dce0}</style>
+body{max-width:960px;margin:auto;padding:4vw;background:#111817;color:#faf4e9;font:16px/1.65 system-ui;overflow-wrap:anywhere}
+h1{font-size:clamp(22px,4vw,34px);margin:0 0 .5rem}h2{display:flex;justify-content:space-between;align-items:center;margin:0;font-size:20px}
+small,strong{display:block;color:#9ee1ca}aside{color:#ffc085;font-size:14px}
+nav{display:flex;gap:.6rem;flex-wrap:wrap;max-height:24vh;overflow:auto;margin:1rem 0}nav:not(:has(a[href])){display:none}
+nav a{color:#c7e9de;text-decoration:none;padding:.3em .7em;border:1px solid #465152;border-radius:6px;font-size:14px}
+nav a:hover,nav a:focus-visible{background:#314741}section{background:#1c2625;border:1px solid #34423f;border-radius:12px;margin:1rem 0;padding:clamp(14px,3vw,28px);scroll-margin:1rem}
+section:target{border-color:#9ee1ca}section p{font-size:18px;margin:.7rem 0}blockquote{margin:1rem 0;padding-left:1em;border-left:3px solid #e5bc79}b{color:#e5bc79}
+.refs{display:flex;flex-wrap:wrap;gap:1rem;font-size:14px;color:#c3cfcb}figure{max-width:100%;margin:.5rem 0}img{height:220px;max-width:100%;object-fit:contain}
+audio,video{width:280px;max-width:100%}video{max-height:55vh}details{border-top:1px solid #34423f;margin-top:.6rem;padding-top:.6rem}
+summary{cursor:pointer;font-size:14px;color:#c3cfcb}pre{white-space:pre-wrap;color:#d9dce0}</style>
 <h1>${escape(title)} · 拍前清单</h1>${escape([report.backend, report.videoProvider, report.videoModel].filter(Boolean).join(" / "))}
 <strong>本轮最多新增 ${report.maxVideoRequests} 次 · ${report.maxVideoSeconds} 秒</strong><p>${report.note}</p>
-${revision ? `<aside>原计划 ${revision.parent} · 第 ${revision.episode} 集重拍 ${revision.remake.join("、")} 镜。
+${revision ? `<aside>原计划 ${revision.parent} · 第 ${revision.episode} 集${revision.remake.length ? "重拍 " + revision.remake.join("、") + " 镜" : "仅本地剪辑"}。
 接戏关联 ${revision.continuity.join("、") || "无"}。${revision.review.map((e) =>
   `第 ${e.episode} 集 ${e.shots.join("、")} 镜共用 ${escape(e.shared.join("、"))}，仅提示复核。`).join("")}</aside>` : ""}
-${differences?.join("") ?? ""}${cards.join("")}</html>`);
+${differences?.join("") ?? ""}
+${index.length ? `<h2>分镜预览 · 共 ${index.length} 镜</h2><nav aria-label="分镜目录">${index.join("")}</nav>` : ""}
+${external ? "<p>部分素材较大，请用系统浏览器打开此文件查看全部本机素材。</p>" : ""}
+${cards.join("")}</html>`);
   return file;
 }
 
@@ -180,20 +254,29 @@ export async function preview(input: Preflight) {
   let child;
   try {
     if (revision) {
-      if (Object.keys(scope).some((k) => k !== "planId" && k !== "videoProvider")) throw Error("返工请单独预检");
+      if (Object.keys(scope).some((k) => k !== "planId" && k !== "videoProvider" && k !== "referencePolicy")) throw Error("返工请单独预检");
       scope.planId = fork(scope.planId, readPlan(scope.planId), revision);
       child = lockPlan(scope.planId);
       if (!child) throw Error("返工计划正在制作");
     }
     const series = readPlan(scope.planId);
     const checked = await checklist(series, scope);
-    const listing = checked.rows.length <= 20 ? checked.rows :
-      [...checked.rows.filter((r) => r.reason !== "保留"), ...checked.rows.filter((r) => r.reason === "保留")];
-    const shots = listing.slice(0, 20).map(({ requests, ...r }) => ({
-      ...r, attempts: requests?.map(({ attempt, cached, seed }) => ({ attempt, cached, seed })),
+    const rows = previewRows(series, checked.rows);
+    const file = sheet(series.script.title, rows, checked.report);
+    const listing = rows.length <= 20 ? rows :
+      [...rows.filter((r) => r.reason !== "保留"), ...rows.filter((r) => r.reason === "保留")];
+    const shots = listing.slice(0, 20).map(({ requests, scene, ...r }) => ({
+      ...r, ...scene, videoLink: r.video && fileLink(`第 ${r.episode} 集第 ${r.shot} 镜原片`, r.video),
+      attempts: requests?.map(({ attempt, cached, seed }) => ({ attempt, cached, seed })),
     }));
-    return { ...checked.report, sheet: sheet(series.script.title, checked), shots, totalRows: checked.rows.length,
-      truncated: shots.length < checked.rows.length };
+    const reviews = checked.report.episodes.map(({ number }) => {
+      const story = series.script.episodes.find((s) => s.number === number)!;
+      const p = series.episodes[number];
+      const info = p?.video && p.exportJob ? status(p.exportJob, true).exportInfo : undefined;
+      return { number, ...publish(screening(scope.planId, series, story, false, info), story) };
+    });
+    return { sheetLink: fileLink("打开拍摄预览", file), sheet: file, ...checked.report, reviews, shots, totalRows: rows.length,
+      truncated: shots.length < rows.length };
   } finally {
     child?.close();
     guard.close();

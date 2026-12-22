@@ -15,18 +15,29 @@ const image = resolve(process.argv[2]);
 const temp = resolve(tmpdir());
 const root = mkdtempSync(join(temp, "drama-casting-render-"));
 const runner = resolve(import.meta.dirname, "../lib/runner.js");
-const env = { ...process.env, DRAMA_HOME: root, DRAMA_MODEL_BASE: "http://disabled.invalid" };
+const env = { ...process.env, DRAMA_HOME: root, DRAMA_MODEL_BASE: "http://disabled.invalid", H3_CONCURRENCY: "2" };
 const body = [];
+let completedFirst = false, overlap = false, polledFirst = false;
 const server = createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/v1/videos") {
     const chunks = [];
     for await (const data of req) chunks.push(data);
     body.push(JSON.parse(Buffer.concat(chunks)));
+    if (body.length === 6) overlap = !completedFirst;
     return res.end(JSON.stringify({ id: "local" + body.length }));
   }
   const found = req.url.match(/^\/v1\/videos\/(local(\d+))(\/content)?$/);
   if (!found) return res.writeHead(404).end();
-  if (!found[3]) return res.end(JSON.stringify({ id: found[1], status: "completed", progress: 100 }));
+  if (!found[3]) {
+    if (found[1] === "local5") {
+      if (!polledFirst) {
+        polledFirst = true;
+        return res.end(JSON.stringify({ id: found[1], status: "processing", progress: 20 }));
+      }
+      completedFirst = true;
+    }
+    return res.end(JSON.stringify({ id: found[1], status: "completed", progress: 100 }));
+  }
   res.end(readFileSync(join(root, body[found[2] - 1].target.duration_seconds + ".mp4")));
 });
 const instance = "drama0000000000000000";
@@ -56,21 +67,18 @@ try {
   const names = ["甲", "乙"];
   const cast = names.map((name) => ({ name, look: "短发", voice: "平静" }));
   const shot = (people, visual) => ({ people, visual, seconds: 4 });
-  const plan = (cast, shots, casting, extra = []) => call("dramaPlan", { title: "试镜", style: "写实", retakes: 0, casting, cast,
+  const plan = (cast, shots, casting, extra = []) => call("dramaPlan", { title: "试镜", style: "写实", casting, cast,
     episodes: [{ title: "测试", number: 1, shots }, ...extra] });
   const audit = ({ planId }, opts = {}) => call("dramaPreflight", { planId, ...opts });
   const run = async (plan, opts = {}) => {
-    for (let i = 0; i < 6; i++) {
-      const before = body.length;
-      const pre = await audit(plan, i ? { episodes: opts.episodes } : opts);
-      assert.equal(body.length, before);
-      const result = await call("dramaProduce", pre.produceArgs);
-      assert(body.length - before <= pre.maxVideoRequests);
-      if (result.phase !== "新参考待确认") return result;
-      assert.equal(body.length - before, i ? 1 : 2);
-      assert.equal(pre.planId, plan.planId);
-    }
-    assert.fail("Too many interruptions");
+    const before = body.length;
+    const pre = await audit(plan, opts);
+    assert.equal(body.length, before);
+    const result = await call("dramaProduce", pre.produceArgs);
+    assert(body.length - before <= pre.maxVideoRequests);
+    assert.notEqual(result.phase, "新参考待确认");
+    assert.notEqual(result.phase, "预算外请求待确认");
+    return result;
   };
   const status = ({ planId }) => call("dramaStatus", { planId });
   const imported = await plan([{ ...cast[0], source: image }, { ...cast[1], source: join(root, "import.mp4") }],
@@ -110,10 +118,38 @@ try {
     [{ title: "次日", number: 2, shots: [shot(["乙"], "再次见面")] }]);
   const firstOnly = { episodes: [1] };
   const approved = await audit(auto, firstOnly);
+  assert.equal(approved.referencePolicy, "auto");
+  await assert.rejects(call("dramaProduce", { ...approved.produceArgs, referencePolicy: "review" }), /失效/);
   await assert.rejects(call("dramaProduce", { ...approved.produceArgs, episodes: [2] }), /失效/);
-  await run(auto, firstOnly);
+  assert.equal(approved.maxVideoRequests, 4);
+  const making = run(auto, firstOnly);
+  let live;
+  for (let n = 0; n < 60; n++) {
+    await delay(500);
+    if (body.length < 6) continue;
+    const html = readFileSync(approved.reviews[0].reviewPage, "utf8");
+    if (!html.includes("data:video/mp4;base64,")) continue;
+    live = (await status(auto)).episodes[0];
+    break;
+  }
+  const made = await making;
+  assert(live && live.completed < 4);
+  assert(live.shotReviews.some((s) => s.videoLink));
+  assert.equal(live.cutLink, undefined);
   await assert.rejects(call("dramaProduce", approved.produceArgs), /失效/);
   const ep = (await status(auto)).episodes[0];
+  assert.equal(overlap, true, "the two independent portrait shots should overlap");
+  assert.equal(ep.videoRequests.queued, 4);
+  assert.equal(ep.completed, 4);
+  assert.equal(ep.version, 1);
+  assert.equal(made.episodes[0].cutLink, ep.cutLink);
+  assert.equal(ep.reviewPage, approved.reviews[0].reviewPage);
+  assert.deepEqual(ep.shotReviews.map((s) => s.at), [0, 6, 10, 14]);
+  assert(ep.shotReviews.every((s) => s.videoLink && existsSync(s.video)));
+  assert(ep.priorityShots.length > 0, "the fixture is intentionally motionless");
+  const firstPage = readFileSync(ep.reviewPage, "utf8");
+  assert.match(firstPage, /可能需要重拍/);
+  assert.equal(firstPage.match(/data:video\/mp4;base64,/g).length, 5);
   assert.deepEqual(ep.shootOrder, [2, 3, 1, 4]);
   assert.deepEqual(body.slice(4).map((v) => v.conditions.length), [0, 0, 2, 3]);
   const final = JSON.parse(readFileSync(ep.report));
@@ -151,6 +187,13 @@ try {
   assert.deepEqual(body[8].conditions.map((c) => c.uri.split(",")[1]),
     patch.shots[2].references.map((r) => readFileSync(r.file).toString("base64")));
   const updated = (await status(patch)).episodes[0];
+  assert.equal(updated.version, 2);
+  assert.notEqual(updated.reviewPage, ep.reviewPage);
+  assert.match(updated.previousCutLink, /V1/);
+  assert.match(updated.cutLink, /V2/);
+  assert.equal(updated.shotReviews[2].lines[0].text, "只要九块九");
+  assert.equal(updated.shotReviews[2].change, "重拍");
+  assert.deepEqual(updated.shotReviews.map((s) => s.change), ["沿用", "沿用", "重拍", "沿用"]);
   assert.notEqual(updated.video, ep.video);
   assert.deepEqual(old, readFileSync(ep.video));
   assert.deepEqual((await status(auto)).episodes[0].takes, ep.takes);
@@ -161,6 +204,41 @@ try {
   await run(patch);
   assert.equal(body.length, 9);
   console.log("PASS shot 3 revision, 1 incremental POST, other jobs and the original video preserved");
+  const edit = (fields) => audit(patch, { revision: { episode: 1, shots: [{ shot: 2, ...fields }] } });
+  await assert.rejects(edit({ trimStart: 4 }), /至少保留一帧/);
+  await assert.rejects(edit({ trimStart: 1, visual: "更近" }), /不能与重拍/);
+  const trim = await edit({ trimStart: 0.5, trimEnd: 0.25 });
+  assert.equal(trim.maxVideoRequests, 0);
+  assert.deepEqual(trim.revision.remake, []);
+  assert.equal(trim.reviews[0].version, 3);
+  const pendingTrim = (await status(trim)).episodes[0].shotReviews[1];
+  assert(pendingTrim.plannedEdits.some((s) => s.includes("开头 0.5")));
+  assert.equal(pendingTrim.appliedEdits.length, 0);
+  await call("dramaProduce", trim.produceArgs);
+  const recut = (await status(trim)).episodes[0];
+  assert.equal(recut.version, 3);
+  assert.deepEqual(recut.takes, updated.takes);
+  assert.match(recut.previousCutLink, /V2/);
+  assert.equal(recut.shotReviews[1].change, "本地剪辑");
+  assert(recut.shotReviews[1].appliedEdits.some((s) => s.includes("开头 0.5")));
+  assert.equal(recut.seconds, updated.seconds - 0.75);
+  assert.equal(recut.shotReviews[2].at, 9.25);
+  assert.equal((await edit({ trimStart: 0.5, trimEnd: 0.25 })).planId, trim.planId);
+  assert.equal(readFileSync(ep.reviewPage, "utf8") === firstPage, true);
+  assert.equal(body.length, 9);
+  console.log("PASS V3 local trim, updated timeline, no extra generation or overwrite");
+  const strict = await plan([], [shot([], "江水初亮"), { ...shot([], "接续江水"), followPrevious: true }], "auto");
+  const review = await audit(strict, { referencePolicy: "review" });
+  const paused = await call("dramaProduce", review.produceArgs);
+  assert.equal(paused.phase, "新参考待确认");
+  assert.equal(body.length, 10);
+  await run(strict);
+  assert.equal(body.length, 11);
+  assert.equal((await status(strict)).episodes[0].completed, 2);
+  console.log("PASS opt-in review, then resume without duplicating a finished shot");
+} catch (err) {
+  console.error(err);
+  throw err;
 } finally {
   server.close();
   const log = join(root, "data", instance, "worker.log");

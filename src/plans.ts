@@ -29,6 +29,7 @@ export type Progress = {
   takes: Take[];
   attempts: Take[];
   order?: number[];
+  pendingJobs?: Record<number, number>; // 已提前提交的首拍，按播放镜号保存，轮到该镜再选片
   videoRequests?: Counts;
   current?: number;
   exportJob?: number;
@@ -39,7 +40,7 @@ export type Progress = {
 type RevisionText = Pick<Scene, "visual" | "seconds" | "lines">;
 export type Series = {
   script: Script;
-  revision?: { changes: { shot: number; before: RevisionText; after: RevisionText }[];
+  revision?: { changes: { shot: number; before: RevisionText; after: RevisionText; trimStart?: number; trimEnd?: number }[];
     parent: string; episode: number; requested: number[]; remake: number[]; retained: number[];
     continuity: number[]; review: { episode: number; shots: number[]; shared: string[] }[] };
   refs: [string, Reference][];
