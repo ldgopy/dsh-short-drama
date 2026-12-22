@@ -4,10 +4,11 @@ import { draftEpisode } from "./draft.ts";
 import { getJob } from "./jobs.ts";
 import { hash } from "./content.ts";
 import { extract } from "./media.ts";
-import { captionPolicy, closeReading, normalize, readReviews, sameReading, type Report } from "./dialogue.ts";
+import { captionPolicy, closeReading, compare, normalize, readReviews, sameReading, type Report } from "./dialogue.ts";
+import { sceneReplay, soundCheck } from "./quality.ts";
 import { episode, type Span } from "./spec.ts";
 import type { Scene, Script, Story } from "./contract.ts";
-import { portraitScene, wardrobe, type Library, type Reference } from "./story.ts";
+import { narrator, portraitScene, silentScene, wardrobe, type Library, type Reference } from "./story.ts";
 
 export type Take = {
   jobId: number;
@@ -17,13 +18,27 @@ export type Take = {
   problems: string[];
   edits: string[];
   keep: Span[];
+  mute?: Span[];
+  volume?: number;
+  soundRisk?: number;
+  attempts?: { jobId: number; problems: string[]; selected: boolean }[];
 };
 
+// 先选通过质检的候选。全部未通过时优先保住能听清的原声，不让多个重复画面告警压过整镜无声。
+export function selectTake(attempts: Take[]) {
+  const failed = (t: Take) => Number(t.retake ?? t.cost > 0);
+  const best = [...attempts].sort((a, b) => failed(a) - failed(b) ||
+    (a.soundRisk ?? 0) - (b.soundRisk ?? 0) || a.cost - b.cost)[0];
+  if (attempts.length > 1) best.attempts = attempts.map((a) =>
+    ({ jobId: a.jobId, problems: [...a.problems], selected: a === best }));
+  return best;
+}
+
 export function source(jobId: number) {
-  const { tasks, dir } = getJob(jobId);
+  const { tasks, dir, plan } = getJob(jobId);
   const report = readReviews(dir)?.[0];
   if (!report || tasks.length !== 1) throw Error("缺少单镜质检结果 " + jobId);
-  return { report, file: tasks[0].file };
+  return { report, file: tasks[0].file, shot: plan.shots[0] };
 }
 
 function portraits(report: Pick<Report, "frames">) {
@@ -40,8 +55,15 @@ function possibleMisread(s: Report["speech"][number]) {
 
 export async function evaluate(jobId: number, scene: Scene, refs: Library, needsPortrait = true,
   quality: Script["quality"] = "light"): Promise<Take> {
-  const { report, file } = source(jobId);
+  const { report, file, shot } = source(jobId);
   const info = await scanSource(file);
+  // 复用缓存原片时也用当前规则对齐，和粗剪采用相同的逐段判断。
+  const dialogue = compare(shot, report.speech);
+  return assess(jobId, scene, refs, { ...report, ...dialogue, flags: report.flags }, info, needsPortrait, quality);
+}
+
+export function assess(jobId: number, scene: Scene, refs: Library, report: Report,
+  info: Awaited<ReturnType<typeof scanSource>>, needsPortrait = true, quality: Script["quality"] = "light"): Take {
   const { motion, duration, audio } = info;
   const problems: string[] = [], edits: string[] = [];
   let cost = 0;
@@ -51,26 +73,42 @@ export async function evaluate(jobId: number, scene: Scene, refs: Library, needs
     cost += weight;
     retake ||= required;
   }
-  if (!audio && scene.lines.length) issue("对白镜头无声", 150);
+  const sound = soundCheck(scene, report, info);
+  for (const problem of sound.issues) issue(problem, 75);
+  if (sound.start > 0) edits.push("剪去开头多读和对应画面 " + sound.start.toFixed(2) + " 秒");
+  if (sound.end < duration) edits.push("剪去结尾多读和对应画面 " + (duration - sound.end).toFixed(2) + " 秒");
+  let soundRisk = sound.level;
   const listenOnly = quality === "light" && audio && report.unmatched.length > 0 &&
     !report.speech.some((s) => s.mixed || s.suspected) &&
     closeReading(scene.lines.map((l) => l.text).join(""), report.speech.map((s) => s.text).join(""));
   if (report.unmatched.length) issue("未对齐台词 " + report.unmatched.join("、"), 40 + report.unmatched.join("").length, !listenOnly);
-  if (report.speech.some((s) => s.mixed)) issue("提示词可能混读", 42);
-  const unclear = report.speech.filter((s) => !s.caption && !s.extra && !report.autoMute.some(([a]) => a === s.start));
+  if (report.unmatched.length && !listenOnly) soundRisk = Math.max(soundRisk, 1);
+  const unclear = report.speech.filter((s) => !silentScene(scene) && !s.caption && !s.extra && !report.autoMute.some(([a]) => a === s.start));
   if (unclear.length) issue("有待听辨的语音", unclear.some((s) => normalize(s.text).length > 1) && !listenOnly ? 18 : 0);
   const misread = report.speech.filter(possibleMisread);
   if (misread.length) {
     const spoken = (s: string) => normalize(s).replace(/〇/g, "零").replace(/[她它]/g, "他");
     const risky = misread.filter((s) => !sameReading(spoken(s.text), spoken(s.caption!)));
-    if (risky.length) issue("疑似错读 " + risky.map((s) => s.caption).join("、"), 12 * risky.length, !listenOnly);
+    if (risky.length) {
+      issue("疑似错读 " + risky.map((s) => s.caption).join("、"), 12 * risky.length, !listenOnly);
+      if (!listenOnly) soundRisk = Math.max(soundRisk, 1);
+    }
     else issue("同音字待复听", 2, false);
   }
   if (portraitScene(scene) && !refs.get(scene.people[0])?.picture && !portraits(report).length)
     issue("未提取到干净的单人正面参考", 15, needsPortrait || !report.frames.some((f) => f.faceCount === 1));
+  const visible = report.frames.filter((f) => f.at >= sound.start && f.at < sound.end);
+  if (scene.portrait && visible.length >= 4 && visible.filter((f) => f.faceCount === 1).length < visible.length / 2)
+    issue("单人正面镜头多数抽帧未见清晰单人脸", 30);
   for (const flag of report.flags) {
-    if (/相似度低|外观可能变化|未检出人脸/.test(flag)) issue(flag, flag.includes("参考图未检出") ? 0 : 25);
+    if (/相似度低|外观可能变化|未检出人脸/.test(flag)) {
+      const obscured = /背影|背对|剪影|不露脸|遮脸/.test(scene.visual) && /人脸|角色/.test(flag);
+      const closeup = /近景|特写/.test(scene.visual) && scene.people.length && flag.includes("Object 道具或场景");
+      issue(flag, flag.includes("参考图未检出") || obscured || closeup ? 0 : 25);
+    }
   }
+  const replay = sceneReplay(scene, report, info, sound.start, sound.end);
+  if (replay != null) issue("人物镜头疑似突切到场景参考图 " + replay + "秒", 45);
   const { embedded, crop, conflict, conflictFrames } = captionPolicy(report.frames, report.speech, info);
   if (embedded.size) edits.push("保留匹配的原字幕，跳过重复压字");
   if (conflict && !crop)
@@ -85,22 +123,25 @@ export async function evaluate(jobId: number, scene: Scene, refs: Library, needs
     if (motion.events.some((e) => e.kind === "gap" && (e.duration ?? 0) > 0.16)) issue("原片存在长时间丢帧", 25);
   }
   const clean = (a: number, b: number) => !report.speech.some((s) => s.end + 0.12 > a && s.start - 0.12 < b);
-  let start = 0, end = duration;
+  let start = sound.start, end = sound.end;
   for (const e of motion.events) {
     if (e.kind !== "still" || !e.duration || e.duration < 0.8) continue;
     const last = e.at + e.duration;
-    if (e.at < 0.15 && last < duration - 1 && clean(0, last)) {
+    if (last <= start || e.at >= end) continue;
+    if (e.at < start + 0.15 && last < end - 1 && last > start + 0.16 && clean(start, last)) {
       start = last - 0.16;
       edits.push("修剪片头冻结");
-    } else if (duration - last < 0.15 && e.at > 1 && clean(e.at, duration)) {
+    } else if (end - last < 0.15 && e.at > start + 1 && e.at < end - 0.16 && clean(e.at, end)) {
       end = e.at + 0.16;
       edits.push("修剪片尾冻结");
     } else if (e.duration > 1.5) issue("持续静帧 " + e.at + "秒", 10);
   }
-  const cuts = motion.events.filter((e) => e.kind === "cut");
+  const cuts = motion.events.filter((e) => e.kind === "cut" && e.at > start && e.at < end);
+  const burst = cuts.find((e, i) => i >= 3 && e.at - cuts[i - 3].at <= 0.5);
+  if (burst) issue("画面连续突变 " + burst.at + "秒，无法按单个闪帧修复", 55);
   const keep: Span[] = [];
   // 只处理两个紧邻突变之间的无对白闪帧，正常转场和反打不删。
-  for (let i = 1; i < cuts.length; i++) {
+  for (let i = 1; !burst && i < cuts.length; i++) {
     const a = cuts[i - 1], b = cuts[i];
     if (b.frame - a.frame > 2 || a.at < start + 0.2 || b.at > end - 0.2) continue;
     if (!clean(a.at, b.at) || keep.length >= 2) {
@@ -121,19 +162,32 @@ export async function evaluate(jobId: number, scene: Scene, refs: Library, needs
   keep.push([start, end]);
   const voiceChecks = report.speech.flatMap((s) => s.speaker && refs.get(s.speaker)?.voice
     ? [{ speaker: s.speaker, at: s.start, score: s.voiceScore, mismatch: s.voiceMismatch }] : []);
-  return { jobId, problems, edits, cost, keep, voiceChecks, retake };
+  let volume = 1;
+  if (silentScene(scene)) {
+    volume = 0;
+    edits.push("按分镜要求保留无声画面");
+  } else if (narrator(scene) && sound.level < 3 && info.loudnessLufs != null && info.truePeakDbfs != null) {
+    // 单人旁白先逐镜拉齐，再做整集响度校准。提升受原始真峰值和最大增益约束。
+    const gain = Math.max(-9, Math.min(-16 - info.loudnessLufs, soundRisk ? 0 : 12, Math.max(0, -1 - info.truePeakDbfs)));
+    if (Math.abs(gain) >= 1) {
+      volume = +(10 ** (gain / 20)).toFixed(4);
+      edits.push("统一旁白响度 " + gain.toFixed(1) + " dB");
+    }
+  }
+  return { jobId, problems, edits, cost, keep, voiceChecks, retake, mute: sound.mute, soundRisk, volume };
 }
 
 type Segment = { shot: string; at: number; sourceFrame: number; frames: number };
 
 export function speechNotes(takes: Take[], segments: Segment[]) {
   return takes.flatMap((take, i) => {
-    if (!take.problems.some((p) => /听辨|混读|同音字|错读|音色漂移/.test(p))) return [];
+    if (!take.problems.some((p) => /听辨|混读|同音字|错读|音色漂移|剧本外人声/.test(p))) return [];
     let report: Report;
     try { report = source(take.jobId).report; }
     catch { return []; } // 旧质检文件缺失时，保留其余镜头的复听索引。
     return report.speech.flatMap((s) => {
-      if (s.extra || report.autoMute.some(([a]) => a === s.start)) return [];
+      if (take.mute ? take.mute.some(([a]) => a === s.start) :
+          s.extra || report.autoMute.some(([a]) => a === s.start)) return [];
       if (s.caption && !s.mixed && !s.voiceMismatch && !possibleMisread(s)) return [];
       const segment = segments.find((v) => v.shot === "shot" + (i + 1) &&
         s.end * 24 > v.sourceFrame && s.start * 24 < v.sourceFrame + v.frames);
@@ -201,19 +255,22 @@ export async function capture(scene: Scene, take: Take, refs: Library, script: S
     }
   }
   if (!scene.people.length && scene.objects.length === 1 && !refs.get(scene.objects[0])?.picture) {
-    const frames = report.frames.filter((f) => !f.faceCount && !f.text.length);
+    const frames = report.frames.filter((f) => !f.faceCount && !f.text.length &&
+      take.keep.some(([a, b]) => f.at >= a && f.at < b));
     if (frames.length) {
       const at = frames[Math.floor(frames.length / 2)].at;
       const image = await extract(file, id(at) + "Object", "image", at);
       refs.set(scene.objects[0], { picture: image.name });
     }
   }
+  if (take.soundRisk) return;
   const speakers = new Set(scene.lines.map((line) => line.who));
   for (const name of speakers) {
     const ref = refs.get(name);
     if (ref?.voice && (ref.samples?.length ?? 0) >= 2) continue;
     const best = report.speech.filter((s) => {
-      if (!s.caption || s.mixed || s.suspected || s.dialogueScore < 0.9 || s.end - s.start < 1.2) return false;
+      if (!s.caption || s.mixed || s.suspected || s.dialogueScore < 0.9 || s.end - s.start < 1.2 ||
+          !take.keep.some(([a, b]) => s.start >= a && s.end <= b + 0.04)) return false;
       if (ref?.voice && (s.voiceMismatch || (s.voiceScore ?? 0) < 0.52)) return false;
       return s.speaker === name || (!s.speaker && speakers.size === 1);
     }).sort((a, b) => (b.end - b.start) - (a.end - a.start))[0];
@@ -233,18 +290,21 @@ export async function capture(scene: Scene, take: Take, refs: Library, script: S
 }
 
 export async function assemble(name: string, script: Script, story: Story, takes: Take[]) {
+  const approvedMute = new Map<number, Span[]>();
+  for (const take of takes) if (take.mute) approvedMute.set(take.jobId, take.mute);
   const input = await draftEpisode({
     name, sources: takes.map(({ jobId }) => ({ jobId })), skipExtras: "mute", cropText: true,
-  });
+  }, approvedMute);
   const timeline = input.submission.timeline.flatMap((clip, index) => {
     const take = takes[index];
     const restored = input.notes.find((n) => n.id === clip.shot)?.restored;
     if (restored) take.edits.push("按剧本补齐同音字幕 " + restored + " 处");
     if (clip.crop) take.edits.push("裁掉原片内嵌文字");
     if (clip.subtitles.some((s) => "centerY" in s && s.centerY)) take.edits.push("移动字幕避开原片文字");
-    if (clip.mute?.length) take.edits.push("静音独立多读段 " + clip.mute.length + " 处");
+    const muted = clip.mute?.filter(([x, y]) => take.keep.some(([a, b]) => a < y && b > x));
+    if (muted?.length) take.edits.push("静音独立多读段 " + muted.length + " 处");
     take.edits = [...new Set(take.edits)];
-    return take.keep.map(([start, end]) => ({ ...clip, start, end, subtitleTime: "source" }));
+    return take.keep.map(([start, end]) => ({ ...clip, start, end, volume: take.volume, subtitleTime: "source" }));
   });
   const after = takes.length > 1 ? takes[0].keep.length : 0;
   const plan = episode.parse({

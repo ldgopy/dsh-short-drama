@@ -44,7 +44,7 @@ export const plan = z.strictObject({
   videoProvider,
   videoModel: text(128).optional().describe("Harness 已配置的 H3 模型 ID。只有一个候选时省略"),
   continueFrom: planId.optional().describe("续拍时复用同一服务中旧计划已提取的同名角色和道具"),
-  retakes: z.int().min(0).max(2).default(0).describe("默认 0，先拍完全部镜头、自动剪修并交付粗剪，标出可能需要重拍的镜头。仅用户明确允许自动补拍时填每镜上限 1 或 2"),
+  retakes: z.int().min(0).max(2).default(1).describe("默认每镜最多自动补拍 1 次，计入预检上限。质检发现无法安全剪修的问题才补拍。用户要求不补拍时填 0，要求最多补拍两次时填 2"),
 });
 const scope = z.strictObject({
   planId,
@@ -79,7 +79,7 @@ export const preflight = scope.extend({
       trimEnd: z.number().min(1 / 24).max(15).optional().describe("从当前粗剪中该镜末尾剪掉的秒数。保留原始素材，不生成视频"),
     })).min(1).max(100),
     cascade: z.boolean().optional().describe("仅用户要求时才把直接连续接戏的后续镜头一起重拍"),
-    retakes: z.int().min(0).max(2).optional().describe("返工每镜额外自动补拍上限，默认 0"),
+    retakes: z.int().min(0).max(2).optional().describe("新生成的返工镜头默认最多自动补拍 1 次，要求仅生成一次时填 0。纯剪辑不调用模型"),
   }).optional().describe("按用户自然语言修改当前粗剪。先读 dramaStatus 的 shotReviews，按播放镜号定位，仅传要改的镜头和字段。visual 是包含原场景和新要求的完整画面描述。保留原版，自动重新合成新版。不要同时传其他制作操作"),
 });
 export const rehearse = z.strictObject({
@@ -109,7 +109,7 @@ export const descriptions: Record<Action, string> = {
   dramaRehearse: "开拍前离线试演。传 planId 或独立 script，生成本地分镜页，含逐句试读、超时提示和配乐。原样展示 pageLink，勿加 file://。试读请用系统浏览器打开 page，说明估时与实读区别。无需视频额度。",
   dramaPreflight: "拍摄、定妆、重拍或恢复前先预检。原样展示 sheetLink 和逐镜摘要，勿加 file://。说明预算与参考复用范围，首次明确同意后将 produceArgs 原样交给 dramaProduce。默认连续拍完，不拆分预检。收到自然语言改镜要求，用用户指定版本或最近完成的 planId 查询 dramaStatus 的 shotReviews，按播放镜号把修改转换为 revision。只改指定镜，保留未改台词和画面，勿重建整剧。若用户已明确要求纯本地裁剪且无新增请求，可直接用子计划 produceArgs 合成。重拍先说明要生成的镜号及上限并取得同意。本工具不会提交视频。",
   dramaSetup: "仅当用户要求提前下载、修复资源或安装高质量模式时调用。后台校验并续传本地质检模型与字体，不访问视频服务。轻量资源约 326 MiB，首次制作会自动准备。high 需要 Python，联网安装独立环境并下载共约 3.84 GiB 资源。返回后台任务，请等任务完成。",
-  dramaPlan: "在聊天中按用户要求确定剧情后，你负责把定稿转换为连贯的竖屏分镜并保存，不请求视频。默认使用轻量模式，无需询问用户。仅当用户明确要求本次使用高质量模式时才选 high，续拍也不沿用上次的模式。自动使用 Harness 中的本地 H3，若返回多个候选，请用户选定后再用 videoProvider 和 videoModel 重试。不要让用户写 JSON。可一次规划多集。每镜4至15秒，场景和服饰连贯，台词短。保持节奏和对白完整，同机位连续动作尽量一镜拍完，避免为参考图或音色单独付费生成。按播放顺序填分镜，用 portrait 标出适合先拍的独立单人正面近景。默认 auto 无额外定妆费。默认 retakes=0，一次拍完再看粗剪。用户要修改已导出的镜头时改用 dramaPreflight 的 revision。独立试镜需明确要求 studio，单列预算。已有演员用 actorId，导入只使用用户给定的文件。改稿保留未改镜头的原文和顺序，以便复用。拍摄前用 dramaPreflight 一次预检用户选定的范围，给出预览、参考复用说明和上限并等待用户确认。",
-  dramaProduce: "按已同意的清单传入 produceArgs，缺确认码仅预检。首次确认后连续拍完选中分镜，自动质检、剪修并合成粗剪。启动后立即原样展示本次预检 reviews[].reviewLink 供逐镜查看，勿按镜轮询、重复询问或自行重拍。收到后台完成通知后查本次 planId 的 dramaStatus，展示粗剪、逐镜链接和重点镜头。仅在明确待确认时说明原因并等待用户。仅定妆或只确认时用 stage=casting。失败或中断后重新预检再恢复。勿直接修改制作库。",
-  dramaStatus: "空参数自检，不读密钥或请求视频。library=true 查演员。传 planId 查进度或版本。制作中展示 reviewLink 和新就绪镜头的 videoLink，不重复提交。导出后先原样给出每集 cutLink 和 reviewLink，勿加 file://，列出 priorityShots 对应的镜号、粗剪秒数 at 和原因，简述 appliedEdits。识别结果仅供复听，不断言错读。若页面打不开按镜展示 shotReviews 的 videoLink。接受自然语言改镜，基于当前 planId 和 shotReviews 的原稿用 dramaPreflight.revision 局部修改，合成后展示新版和 previousCutLink。定妆待确认展示 casting.galleryLink 和 items，预算外或选择逐次审核才暂停重新预检。pendingJobs 为并行任务，videoRequests 为新增与复用数，以服务计费为准。未完成勿宣称完成。",
+  dramaPlan: "在聊天中按用户要求确定剧情后，你负责把定稿转换为连贯的竖屏分镜并保存，不请求视频。默认使用轻量模式，无需询问用户。仅当用户明确要求本次使用高质量模式时才选 high，续拍也不沿用上次的模式。自动使用 Harness 中的本地 H3，若返回多个候选，请用户选定后再用 videoProvider 和 videoModel 重试。不要让用户写 JSON。可一次规划多集。每镜4至15秒，场景和服饰连贯，台词短。保持节奏和对白完整，同机位连续动作尽量一镜拍完，避免为参考图或音色单独付费生成。按播放顺序填分镜，用 portrait 标出适合先拍的独立单人正面近景。默认 auto 无额外定妆费。默认 retakes=1，质检未通过且无法安全剪修时在清单内自动补拍。诗词朗诵保持原文和顺序，一镜一句、一位画外讲述者，按自然语速分配时长，风格只写画面。避免无意的长空镜、把同一背景图用于所有镜头、在一镜写多个切换动作。用户要修改已导出的镜头时改用 dramaPreflight 的 revision。独立试镜需明确要求 studio，单列预算。已有演员用 actorId，导入只使用用户给定的文件。改稿保留未改镜头的原文和顺序，以便复用。拍摄前用 dramaPreflight 一次预检用户选定的范围，给出预览、参考复用说明和上限并等待用户确认。",
+  dramaProduce: "按已同意的清单传入 produceArgs，缺确认码仅预检。首次确认后连续拍完选中分镜，插件会自动质检、剪修、按已确认上限补拍并择优合成粗剪。启动后立即原样展示本次预检 reviews[].reviewLink 供逐镜查看，勿按镜轮询、重复询问或自行重拍。收到后台完成通知后查本次 planId 的 dramaStatus，展示粗剪、逐镜链接和重点镜头。仅在明确待确认时说明原因并等待用户。仅定妆或只确认时用 stage=casting。失败或中断后重新预检再恢复。勿直接修改制作库。",
+  dramaStatus: "空参数自检，不读密钥或请求视频。library=true 查演员。传 planId 查进度或版本。制作中展示 reviewLink 和新就绪镜头的 videoLink，不重复提交。导出后先原样给出每集 cutLink 和 reviewLink，勿加 file://，列出 priorityShots 对应的镜号、粗剪秒数 at 和原因，简述 appliedEdits 和补拍选片记录 attempts。若有 unresolvedShots，明确是仍有问题的粗剪，列出对应原因，不可称质检通过。识别结果仅供复听，不断言错读。若页面打不开按镜展示 shotReviews 的 videoLink。接受自然语言改镜，基于当前 planId 和 shotReviews 的原稿用 dramaPreflight.revision 局部修改，合成后展示新版和 previousCutLink。定妆待确认展示 casting.galleryLink 和 items，预算外或选择逐次审核才暂停重新预检。pendingJobs 为并行任务，videoRequests 为新增与复用数，以服务计费为准。未完成勿宣称完成。",
 };

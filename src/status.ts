@@ -46,7 +46,7 @@ function describe(id: string, active: boolean) {
   const series = readPlan(id);
   return {
     planId: id, title: series.script.title, videoProvider: series.script.videoProvider, videoModel: series.script.videoModel,
-    quality: series.script.quality ?? "light", active, phase: series.phase, error: series.error,
+    quality: series.script.quality ?? "light", retakes: series.script.retakes, active, phase: series.phase, error: series.error,
     revision: series.revision,
     references: Object.fromEntries(series.refs),
     objects: series.script.objects.map(({ name, look }) => ({ name, look, ...preview(new Map(series.refs).get(name)) })),
@@ -70,7 +70,7 @@ function describe(id: string, active: boolean) {
       const view = screening(id, series, story, active, video ? finished?.exportInfo : undefined);
       let state = "未制作";
       if (p) state = active ? "制作中" : "待恢复";
-      if (video) state = p.review?.length ? "已导出，待复核" : "已导出";
+      if (video) state = view.priorityShots.length ? "粗剪已导出，仍有质检问题" : p.review?.length ? "已导出，待复核" : "已导出";
       return {
         number: story.number, title: story.title, state, shots: story.shots.length, completed: p?.takes.length ?? 0,
         ...publish(view, story, !active), shotReviews: view.shotReviews,

@@ -55,6 +55,8 @@ export function readPlan(id: string): Series {
   const row = db.prepare("select state from dramaPlans where id=?").get(id);
   if (!row) throw Error("当前视频服务下找不到计划 " + id + "，请检查计划号和视频服务配置");
   const series: Series = JSON.parse(String(row.state));
+  // 旧记录未注明预算时不可套用新建计划的补拍上限。
+  series.script.retakes ??= 0;
   series.script = plan.parse(series.script);
   return series;
 }
@@ -130,7 +132,7 @@ export async function save(script: Script) {
   db.prepare("insert or ignore into dramaPlans values (?,?)").run(planId, JSON.stringify(series));
   return {
     planId, title: script.title, backend: script.backend, videoProvider: script.videoProvider, videoModel: script.videoModel,
-    quality: script.quality, inherited: refs.map(([name]) => name),
+    quality: script.quality, retakes: script.retakes, inherited: refs.map(([name]) => name),
     casting: { mode: script.casting ?? "auto", studio, seconds: studio.length * 6,
       maxVideoRequests: studio.length, requiresApproval: casting.map((c) => c.who) },
     maxVideoRequests: studio.length + episodes.reduce((sum, e) => sum + e.maxVideoRequests, 0),

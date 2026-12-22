@@ -136,7 +136,10 @@ test("Harness links round-trip local paths and every selected scene is readable 
   }] };
   const { planId, notes } = await call("dramaPlan", script);
   const preflight = await call("dramaPreflight", { planId });
-  assert.equal(preflight.maxVideoRequests, 3);
+  assert.equal(preflight.retakes, 1);
+  assert.equal(preflight.maxVideoRequests, 6);
+  assert.equal(preflight.maxVideoSeconds, 28);
+  assert.match(preflight.note, /最多 1 次自动补拍/);
   assert.deepEqual(preflight.reviews.map((r) => r.number), [1, 3]);
   const review = readFileSync(preflight.reviews[1].reviewPage, "utf8");
   assert.match(review, /转身&lt;script&gt;bad\(\)&lt;\/script&gt;/);

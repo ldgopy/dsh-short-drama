@@ -2,16 +2,25 @@ import { statSync } from "node:fs";
 import { data, db } from "./storage.ts";
 import { cachedProbe, ffmpeg, probe } from "./media.ts";
 import { motionFilter, motionScan } from "./motion.ts";
+import type { Span } from "./spec.ts";
 
 export const meterFilter = "ebur128=peak=true:framelog=verbose";
 export async function measure(args: string[], dir = data, onOutput?: (chunk: string) => void) {
-  let log = "";
-  await ffmpeg(["-loglevel", "info", "-nostats", ...args, "-f", "null", "-"], dir, 3600000, onOutput, (tail) => {
-    log = tail;
+  // 与解码、响度测量共用一次扫描。长片开头的静音记录可能已滚出 stderr 尾部。
+  const silence: Span[] = [];
+  let log = "", pending = "";
+  await ffmpeg(["-loglevel", "info", "-nostats", ...args, "-f", "null", "-"], dir, 3600000, onOutput, (chunk) => {
+    log = (log + chunk).slice(-3000);
+    const lines = (pending + chunk).split("\n");
+    pending = lines.pop()!;
+    for (const line of lines) {
+      const match = line.match(/silence_end:\s*([\d.]+)\s*\|\s*silence_duration:\s*([\d.]+)/);
+      if (match) silence.push([Math.max(0, +(+match[1] - +match[2]).toFixed(4)), +match[1]]);
+    }
   });
   const loudness = log.match(/\bI:\s+(-?[\d.]+) LUFS/);
   const peak = log.match(/\bPeak:\s+(-?[\d.]+) dBFS/);
-  return { loudnessLufs: loudness ? Number(loudness[1]) : null, truePeakDbfs: peak ? Number(peak[1]) : null };
+  return { silence, loudnessLufs: loudness ? Number(loudness[1]) : null, truePeakDbfs: peak ? Number(peak[1]) : null };
 }
 
 export async function verify(file: string, segments?: Parameters<typeof motionScan>[0], expected?: number) {
@@ -31,7 +40,8 @@ export async function verify(file: string, segments?: Parameters<typeof motionSc
   }
   const scan = motionScan(segments);
   const audio = await measure(
-    ["-i", file, "-map", "0:v:0", "-map", "0:a:0?", "-vf", motionFilter, ...(info.audio ? ["-af", meterFilter] : [])],
+    ["-i", file, "-map", "0:v:0", "-map", "0:a:0?", "-vf", motionFilter,
+      ...(info.audio ? ["-af", "silencedetect=n=-48dB:d=0.65," + meterFilter] : [])],
     data,
     scan.read,
   );
@@ -47,7 +57,10 @@ export async function verify(file: string, segments?: Parameters<typeof motionSc
 export async function scanSource(file: string): ReturnType<typeof verify> {
   const { size, mtimeMs } = statSync(file);
   const row = db.prepare("select result from scans where file=? and size=? and mtime=?").get(file, size, mtimeMs);
-  if (row) return JSON.parse(String(row.result));
+  if (row) {
+    const saved = JSON.parse(String(row.result));
+    if (saved.silence) return saved;
+  }
   const info = await verify(file);
   db.prepare("insert or replace into scans values (?,?,?,?)").run(file, size, mtimeMs, JSON.stringify(info));
   return info;

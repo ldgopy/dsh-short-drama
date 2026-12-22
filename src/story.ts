@@ -23,6 +23,21 @@ export function portraitScene(shot: Scene) {
   return shot.people.length === 1 && (shot.portrait ?? !/背影|背对|遮脸|蒙面|远景|剪影|背面|不露脸/.test(shot.visual));
 }
 
+export function narrator(shot: Scene) {
+  const who = shot.lines[0]?.who;
+  return who && !shot.people.includes(who) && shot.lines.every((l) => l.who === who) ? who : undefined;
+}
+
+export function silentScene(shot: Scene) {
+  return !shot.lines.length && /全程静音|完全无声|无声空镜|绝对安静/.test(shot.visual);
+}
+
+// 音色、朗诵和字幕说明不能同时作为全剧视觉描述传入，尤其是要求纯环境声的空镜。
+function visualStyle(style: string) {
+  return style.split(/[，,。；;]+/).map((s) => s.trim()).filter((s) =>
+    s && !/旁白|画外音|朗诵|朗读|男声|女声|配音|音色|对白|字幕|配乐|声线|解说/.test(s)).join("，");
+}
+
 // 仅提前拍独立镜头。原镜号决定种子、接戏来源和最终剪辑位置。
 export function shootOrder(script: Script, story: Story, refs: Library) {
   const order: number[] = [];
@@ -42,7 +57,7 @@ export function shootOrder(script: Script, story: Story, refs: Library) {
         if (known.has(who)) continue;
         const choices = story.shots.flatMap((c, j) => {
           if (j <= i || planned.has(j) || !portraitScene(c) || c.people[0] !== who || c.followPrevious ||
-            c.objects.some((obj) => !known.has(obj)) || c.lines.some((line) => line.who !== who) ||
+            c.objects.some((obj) => !known.has(obj)) || (!narrator(c) && c.lines.some((line) => line.who !== who)) ||
             wardrobe(script, c, who)?.name !== wardrobe(script, s, who)?.name) return [];
           const score = (c.portrait ? 10 : 0) + (/正面|正脸/.test(c.visual) ? 4 : 0) +
             (/近景|特写|半身/.test(c.visual) ? 2 : 0) + Number(c.lines.length > 0);
@@ -98,6 +113,7 @@ export function validate(script: Script) {
 
 export function makeShot(script: Script, episode: Story, index: number, attempt: number, refs: Library, anchor?: string) {
   const shot = episode.shots[index];
+  const voiceOver = narrator(shot);
   const speakers = [...new Set(shot.lines.map((line) => line.who))];
   const images: string[] = [], voices: string[] = [];
   const people: string[] = [], props: { image: string }[] = [];
@@ -105,7 +121,15 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
   const costumes: Record<string, string | null> = {};
   // 先给每个主图、场景和接戏末帧留位置，再按轮次给角色分配服装和侧脸。
   const extra = new Map<string, { id: string; label: string }[]>();
-  let remaining = 9 - Number(!!anchor) - [...shot.people, ...shot.objects].filter((n) => refs.get(n)?.picture).length;
+  // 自动截取的无人背景容易在人物镜头中被照搬。旁白人物戏和补拍只保留文字场景，
+  // 用户指定的道具图、服装、人像和接戏帧仍然沿用。
+  function objectPicture(name: string) {
+    const ref = refs.get(name);
+    if (!ref?.locked && ref?.picture?.endsWith("Object") && (attempt || (voiceOver && shot.people.length))) return;
+    return ref?.picture;
+  }
+  let remaining = 9 - Number(!!anchor) - shot.people.filter((n) => refs.get(n)?.picture).length -
+    shot.objects.filter(objectPicture).length;
   const candidates = shot.people.map((who) => {
     const ref = refs.get(who);
     const outfit = wardrobe(script, shot, who);
@@ -129,7 +153,8 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
       remaining--;
     }
   }
-  const hints = ["竖屏短剧，" + script.style];
+  const hints = [["竖屏短剧", visualStyle(script.style)].filter(Boolean).join("，")];
+  const voicesText: string[] = [];
   for (const who of new Set([...shot.people, ...speakers])) {
     const role = script.cast.find((person) => person.name === who)!;
     const ref = refs.get(who);
@@ -141,48 +166,44 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
       const outfit = wardrobe(script, shot, who);
       const details = extra.get(who)?.map(({ id, label }) => "<Picture " + images.push(id) + ">仅参考" + who + "的" + label);
       const look = ref?.lookOverride ?? role.look;
-      hints.push([tag + who + "，" + look, ...(details ?? []),
+      hints.push([(tag ? tag + "仅参考" + who + "的外貌" : who) + "，" + look, ...(details ?? []),
         ...(outfit ? [who + "的人像仅固定五官和发型，本镜穿" + outfit.name + "，" + outfit.look] : [])].join("。"));
     }
     if (speakers.includes(who)) {
       const tag = ref?.voice ? "<Audio " + voices.push(ref.voice) + ">仅参考音色，" : "";
-      hints.push(tag + who + (shot.people.includes(who) ? "说话" : "画外音") + "，" + role.voice);
+      voicesText.push(tag + who + (shot.people.includes(who) ? "说话" : "画外音") + "，" + role.voice);
     }
   }
   for (const name of shot.objects) {
-    const ref = refs.get(name)?.picture;
+    const ref = objectPicture(name);
     const tag = ref ? "<Picture " + images.push(ref) + ">" : "";
     if (ref) props.push({ image: ref });
-    hints.push(tag + name + "，" + script.objects.find((item) => item.name === name)!.look);
+    const look = script.objects.find((item) => item.name === name)!.look;
+    hints.push(ref ? tag + "仅参考" + name + "的造型和色调" : name + "，" + look);
   }
   if (anchor) hints.push("<Picture " + images.push(anchor) + ">是上镜末段，开头接续人物姿势、位置和光线");
   if (anchor && props.length < 8) props.push({ image: anchor });
-  hints.push(shot.visual);
-  // 纯画外音单列朗读内容，避免把长篇画面描述、机位指令当作旁白。
-  let narration: string | undefined;
-  if (speakers.length === 1 && !shot.people.includes(speakers[0])) {
-    const voiceIndex = 1 + shot.people.length;
-    const visual = hints.filter((_, i) => i !== voiceIndex).map((s) => s.replace(/。+$/, "")).join("。");
-    const lines = shot.lines.map((line) => "“" + line.text + "”").join(" ");
-    narration = [
-      hints[voiceIndex] + "。只朗读以下引号内的原文一次",
-      lines,
-      "画面（不朗读）",
-      visual + "。画面无字幕、无水印" + (attempt ? "。连续拍摄，人物衣着和物品位置保持一致" : ""),
-    ].join("\n");
-  }
-  if (attempt) hints.push("固定机位，保持同一人物衣着及物品位置，不切镜。只说引号中的台词");
+  hints.push(shot.visual, attempt ? "稳定长镜头，保持同一场景和主体，动作连贯，不切镜、不闪白、不插入参考图" : "一个连续镜头");
+  hints.push("无字幕，无水印");
+  // 朗读文本放在末尾，避免读完后接着念画面说明。整个提示中每句台词只出现一次。
+  const sound = [];
   if (shot.lines.length) {
-    hints.push("同期对白，依次说完，不念旁白提示");
-    for (const line of shot.lines) hints.push(line.who + "：“" + line.text + "”");
-  } else hints.push("仅现场环境声，无人说话");
-  hints.push("保留自然环境声，无配乐，无字幕，无水印");
+    sound.push(...voicesText);
+    if (attempt) sound.push("人声清晰干净，逐字读准，保留完整尾音，不抢读、不叠声、不重复");
+    if (voiceOver) {
+      sound.push("仅一人画外朗读，画中人物全程不说话。只读引号内原文一次，前后仅有轻微环境声");
+      sound.push(shot.lines.map((line) => "“" + line.text + "”").join(" "));
+    } else {
+      sound.push("低声环境音，依次说完各自的台词，人声不重叠");
+      for (const line of shot.lines) sound.push(line.who + "：“" + line.text + "”");
+    }
+  } else if (silentScene(shot)) sound.push("全程静音");
+  else sound.push(attempt ? "从头到尾只有清晰自然的现场环境声，完全没有人声或歌声" : "仅现场环境声，无人说话");
   // 片名、质检档位、补拍预算和其他镜头的编辑不改变本镜随机种子。
   const seed = parseInt(hash([shot.visual, episode.number, index, attempt]).slice(0, 7), 16);
-  const legacyPrompt = hints.join("。");
   const request = shotSpec.parse({
     id: "shot" + (index + 1),
-    prompt: narration ?? legacyPrompt,
+    prompt: hints.join("。") + "。\n声音（无配乐）\n" + sound.join("\n"),
     dialogue: shot.lines.map((l) => l.text),
     quality: script.quality,
     anchor,
@@ -193,8 +214,8 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
       const ref = refs.get(who);
       return { who, voices: ref?.voice ? [ref.voice, ...ref.samples ?? []] : [] };
     }),
-    generate: { seed, images, voices, steps: images.length || voices.length ? 18 : 32, duration: shot.seconds },
+    generate: { seed, images, voices, steps: !attempt && (images.length || voices.length) ? 18 : 32, duration: shot.seconds },
     people, props,
   });
-  return { request, legacyPrompt };
+  return { request };
 }

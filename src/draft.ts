@@ -54,7 +54,7 @@ function timedCaptions(s: DialogueReport["speech"][number], start: number, durat
   }));
 }
 
-export async function draftEpisode(input: z.infer<typeof draft>) {
+export async function draftEpisode(input: z.infer<typeof draft>, approvedMute = new Map<number, Span[]>()) {
   const shots = [],
     timeline = [],
     notes = [];
@@ -93,13 +93,14 @@ export async function draftEpisode(input: z.infer<typeof draft>) {
         : report.frames;
       const { crop, embedded } = captionPolicy(frames, speech, info);
       const kept = ranges(speech, info.duration, input.skipExtras === true);
-      const mute =
+      // 新选片直接用质检确认过的静音范围（包括空列表）。沿用旧版镜头才保留其原剪辑策略。
+      const mute = approvedMute.get(source.jobId) ?? (
         input.skipExtras === "mute"
           ? speech
               .filter((s) => !s.mixed && (s.extra || autoMute.some(([start]) => start === s.start)))
               .filter((s) => s.start < info.duration)
               .map((s): Span => [s.start, Math.min(s.end, info.duration)])
-          : undefined;
+          : undefined);
       for (const [start, end] of kept) {
         const duration = Math.round((end - start) * 24) / 24;
         const subtitles = speech.flatMap((s) => {
