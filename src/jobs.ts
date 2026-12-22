@@ -259,12 +259,15 @@ export function resume(id: number, attach?: { shot: string; remoteId: string }) 
   kick();
   return status(id);
 }
-export function sourceTask(job: number, shot: string) {
-  const task = db
+export function findTask(job: number, shot: string) {
+  return db
     .prepare(
       "select s.* from jobs j join json_each(j.plan,'$.shots') c join shots s on s.key=json_extract(j.keys,'$['||c.key||']') where j.id=? and json_extract(c.value,'$.id')=?",
     )
     .get(job, shot) as Task | undefined;
+}
+export function sourceTask(job: number, shot: string) {
+  const task = findTask(job, shot);
   if (task?.state !== "ready" || !existsSync(task.file)) throw Error("镜头不存在、缺失或尚未就绪 " + shot);
   return task;
 }

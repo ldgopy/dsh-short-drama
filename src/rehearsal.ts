@@ -5,7 +5,7 @@ import { hash, validatePath } from "./content.ts";
 import type { Rehearsal, Scene } from "./contract.ts";
 import { asset, writeAtomic } from "./media.ts";
 import { readPlan } from "./plans.ts";
-import { escape } from "./preview.ts";
+import { escape, fileLink, sceneText } from "./preview.ts";
 import { selectStories } from "./revision.ts";
 import { output } from "./storage.ts";
 import { validate, wardrobe } from "./story.ts";
@@ -219,6 +219,8 @@ function player() {
   window.onpagehide = stop;
   if (synth) synth.onvoiceschanged = () => { if (!playing) show(index); };
   show(0);
+  el("storyboard").remove();
+  el("player").hidden = false;
 }
 
 export function rehearsal(input: Rehearsal) {
@@ -257,12 +259,15 @@ export function rehearsal(input: Rehearsal) {
   const seconds = frames.reduce((sum, s) => sum + s.seconds, 0);
   const overrun = frames.filter((s) => s.estimated > s.seconds).map(({ episode, shot, seconds, estimated }) =>
     ({ episode, shot, seconds, estimated }));
+  const storyboard = stories.flatMap((e) => e.shots.map((s, i) =>
+    `<details open><summary>第 ${e.number} 集 · 第 ${i + 1} 镜 · ${s.seconds} 秒</summary>${sceneText(s)}</details>`));
   writeAtomic(page, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src file:; style-src 'unsafe-inline'; base-uri 'none'">
 <title>剧本试演 · ${escape(script.title)}</title>
 <style>
 *{box-sizing:border-box}body{background:#111716;color:#f6f2e7;margin:auto;padding:3vw;max-width:1440px;font:16px/1.55 system-ui,sans-serif}
 header,footer{display:flex;gap:.7rem;flex-wrap:wrap;align-items:center}h1{font-size:1.55rem;margin:0 auto 0 0}
+details{border-top:1px solid #3e514b;padding:1em 0;overflow-wrap:anywhere}summary{cursor:pointer;color:#a1d9c6}blockquote{margin:1em 0 0}
 main{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,27%);gap:1.2rem;margin:1.4rem 0}
 section{display:flex;flex-direction:column;justify-content:center;min-height:52vh;overflow-wrap:anywhere;padding:clamp(18px,3vw,48px);background:linear-gradient(140deg,#273b37,#1c242b);border-radius:18px}
 #scene,#voice,#cast,small{color:#a1d9c6}#visual{font:600 clamp(21px,2.2vw,34px)/1.5 serif;margin:.6rem 0}
@@ -274,16 +279,18 @@ small{display:block}#list [aria-current],#play{color:#10221f;background:#a6e1cc}
 progress{accent-color:#a6e1cc;width:100%;height:7px}#time{margin-left:auto}.warn{color:#ffbb7c}
 @media(max-width:740px){main{display:flex;flex-direction:column}#list{max-height:18vh}button,select{font-size:14px}section{min-height:32vh}}
 </style><header><h1>${escape(script.title)} · 剧本试演</h1>${frames.length} 镜　${seconds} 秒　估计超时 ${overrun.length} 镜</header>
+<div id="storyboard"><p>点击镜号可展开或收起分镜。使用系统浏览器打开此文件可播放试演。</p>${storyboard.join("")}</div>
+<div id="player" hidden>
 <main><section><div id="scene"></div><div id="pictures"></div><div id="visual"></div><div id="cast"></div><div id="caption"></div></section>
 <nav aria-label="分镜" id="list"></nav></main>
 <header><span id="estimate"></span><span id="time"></span></header><progress id="progress"></progress>
 <footer><button id="first">全剧播放</button><button id="prev">上一镜</button><button id="play">播放</button><button id="next">下一镜</button>
 <select id="music" aria-label="配乐">${[["calm","舒缓"],["suspense","悬疑"],["off","关闭配乐"]].map(([v,label]) =>
     `<option value="${v}"${v === input.music ? " selected" : ""}>${label}</option>`).join("")}</select></footer>
-<p id="voice"></p><small>估时按每秒约 4 字及标点停顿计算。实际试读超时会延长本镜。配乐仅用于试演。</small>
+<p id="voice"></p><small>估时按每秒约 4 字及标点停顿计算。实际试读超时会延长本镜。配乐仅用于试演。</small></div>
 <script type="application/json" id="script">${JSON.stringify(frames).replaceAll("<", "\\u003c")}</script>
 <script>(${player.toString()})()</script></html>`);
-  return { page, planId: input.planId, shots: frames.length, seconds, overrun, music: input.music,
+  return { page, pageLink: fileLink("打开分镜试演", page), planId: input.planId, shots: frames.length, seconds, overrun, music: input.music,
     illustrated: frames.filter((s) => s.images.length).length,
     blocking: frames.filter((s) => !s.images.length && s.people.length).length, submitted: false, maxVideoRequests: 0 };
 }

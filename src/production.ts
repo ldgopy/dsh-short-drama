@@ -1,41 +1,69 @@
 import { checklist } from "./preflight.ts";
 import { selectStories } from "./revision.ts";
-import { hash } from "./content.ts";
-import { parameters } from "./h3.ts";
-import { cached, orderFor, prepareShot } from "./shoot.ts";
+import { concurrency, independentShots, orderFor } from "./shoot.ts";
 import { lockPlan, playback, readPlan, writePlan, type Progress, type Series } from "./plans.ts";
 import { prepareCasting, selectedCasting } from "./casting.ts";
 import { prepareResources } from "./setup.ts";
 import { closeVisionModels } from "./visionModels.ts";
-import { enqueue, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
+import { enqueue, findTask, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
 import { episode } from "./spec.ts";
 import type { Request, Story } from "./contract.ts";
 import { assemble, capture, evaluate, previousFrame } from "./edit.ts";
+import { publish, screening } from "./dailies.ts";
+import { prepareCutPreview } from "./screening.ts";
 
-async function wait(jobId: number, label: string) {
+async function wait(jobId: number, label: string, refresh?: () => void) {
   let job = status(jobId);
   if (job.state === "failed" && !job.shots.some((s) => s.state === "unknown")) job = resume(jobId);
   if (job.state === "done" && job.mode === "export" && !job.video) job = resume(jobId);
   let last = "";
   while (job.state === "waiting" || job.state === "processing") {
+    refresh?.();
     const first = job.shots[0];
     const line = label + " · " + (job.detail || first.remoteState || first.state) + " " + first.progress + "%";
     if (line !== last) console.error(line);
     last = line;
-    job = await waitForStatus(jobId, false, 20, "progress");
+    job = await waitForStatus(jobId, false, refresh ? 3 : 20, "progress");
     if (job.state === "waiting" || job.state === "processing") kick();
   }
   if (job.state !== "done") throw Error(label + " 任务 " + jobId + "：" + job.error);
-  return job;
+  // 轮询的精简结果省略时间线。只在导出结束后读取完整的逐镜起点。
+  return job.mode === "export" ? status(jobId, true) : job;
 }
 
-async function makeEpisode(id: string, series: Series, story: Story, allowed: Set<string>) {
+type Checklist = Awaited<ReturnType<typeof checklist>>;
+
+async function makeEpisode(id: string, series: Series, story: Story, { prepare, report }: Checklist) {
   const p: Progress = series.episodes[story.number] ??= { takes: [], attempts: [], videoRequests: { queued: 0, reused: 0 } };
   if (p.video && p.exportJob && status(p.exportJob).video) return;
   const refs = new Map(series.refs);
   const order = p.order ??= orderFor(series.script, story, refs, p);
   const prefix = "第" + story.number + "集";
   const name = "drama" + id + "Ep" + story.number;
+  const limit = report.referencePolicy === "auto" ? concurrency() : 1;
+  const refresh = () => publish(screening(id, series, story, true), story);
+  const opening = refresh();
+  console.error(opening.reviewLink ?? opening.reviewError);
+  async function submit(index: number, attempt: number, anchor?: string) {
+    const request = prepare(story.number, index, attempt, refs, anchor);
+    if (!request) return;
+    const job = await enqueue(episode.parse({ name, shots: [request.shot], mode: "review" }), { reuseOnly: request.reuseOnly });
+    if (p.videoRequests) p.videoRequests[job.queued ? "queued" : "reused"]++;
+    return job.jobId;
+  }
+  // 提前提交独立镜头的首拍。每个任务号立即落盘，恢复时沿用，质检和选片仍按拍摄顺序推进。
+  async function fillQueue() {
+    let free = limit - 1 - Object.keys(p.pendingJobs ?? {}).length;
+    if (free <= 0) return;
+    for (const i of independentShots(story, order, p.takes.length, refs)) {
+      if (p.pendingJobs?.[i + 1]) continue;
+      const jobId = await submit(i, 0);
+      if (!jobId) continue;
+      (p.pendingJobs ??= {})[i + 1] = jobId;
+      writePlan(id, series);
+      if (--free === 0) break;
+    }
+  }
   while (p.takes.length < story.shots.length) {
     const index = order[p.takes.length];
     const scene = story.shots[index];
@@ -46,23 +74,32 @@ async function makeEpisode(id: string, series: Series, story: Story, allowed: Se
     while (p.attempts.length <= series.script.retakes && p.attempts.every((a) => a.retake ?? a.cost > 0)) {
       series.phase = prefix + " " + (index + 1) + "/" + story.shots.length + " 镜 第" + (p.attempts.length + 1) + "次";
       if (!p.current) {
-        const shot = prepareShot(id, series, story, index, p.attempts.length, refs, anchor);
-        const reuseOnly = !allowed.has(hash(parameters(shot)));
-        if (reuseOnly && !cached(shot)) {
-          series.phase = "新参考待确认";
+        p.current = p.pendingJobs?.[index + 1] ?? await submit(index, p.attempts.length, anchor);
+        if (!p.current) {
+          series.phase = report.referencePolicy === "review" ? "新参考待确认" : "预算外请求待确认";
           return { planId: id, phase: series.phase, episode: story.number, shot: index + 1 };
         }
-        const job = await enqueue(episode.parse({ name, shots: [shot], mode: "review" }), { reuseOnly });
-        p.current = job.jobId;
-        if (p.videoRequests) p.videoRequests[job.queued ? "queued" : "reused"]++;
+        if (p.pendingJobs) delete p.pendingJobs[index + 1];
       }
       writePlan(id, series);
-      await wait(p.current, series.phase);
-      const reviewed = await evaluate(p.current, scene, refs, needsPortrait);
+      await fillQueue();
+      // 并行镜头可能先下载完。轮询时只看在途任务，状态未变就不重读整集质检或重建页面。
+      const inFlight = { ...p.pendingJobs, [index + 1]: p.current };
+      let lastStates = "";
+      await wait(p.current, series.phase, () => {
+        const states = Object.entries(inFlight).map(([shot, job]) => findTask(job, "shot" + shot)?.state).join(",");
+        if (states !== lastStates) refresh();
+        lastStates = states;
+      });
+      refresh();
+      const reviewed = await evaluate(p.current, scene, refs, needsPortrait, series.script.quality);
       if (reviewed.problems.length) console.error(series.phase + " " + reviewed.problems.join("，"));
       p.attempts.push(reviewed);
       delete p.current;
       writePlan(id, series);
+      const page = refresh();
+      console.error(prefix + "第" + (index + 1) + "镜 · " + (reviewed.retake ? "重点复核" :
+        reviewed.problems.length ? "待复核" : "质检通过") + " " + (page.reviewLink ?? page.reviewError));
     }
     const best = p.attempts.find((a) => a.retake === false) ?? p.attempts.reduce((a, b) => a.cost <= b.cost ? a : b);
     if (scene.followPrevious && !anchor) best.problems.push("上镜末尾没有干净参考帧，请复核接戏");
@@ -72,11 +109,13 @@ async function makeEpisode(id: string, series: Series, story: Story, allowed: Se
     p.takes.push(best);
     p.attempts = [];
     writePlan(id, series);
+    refresh();
   }
   series.phase = prefix + " 字幕、混音与合成";
   const takes = playback(p).map((entry) => entry.take);
   p.exportJob ??= (await enqueue(await assemble(name, series.script, story, takes), { reuseOnly: true })).jobId;
   writePlan(id, series);
+  refresh();
   const result = await wait(p.exportJob, series.phase);
   const info = result.exportInfo;
   if (!result.video || !info?.decoded) throw Error(prefix + " 导出未通过解码验收");
@@ -90,6 +129,8 @@ async function makeEpisode(id: string, series: Series, story: Story, allowed: Se
   if (info.visualCheck.truncated) p.review.push("画面告警超过 40 组，请查看各镜原始质检记录");
   for (const issue of info.speechCheck.issues) p.review.push(issue.at + "秒 请复听对白");
   writePlan(id, series);
+  await prepareCutPreview(result.video);
+  publish(screening(id, series, story, false, info), story);
   console.error(prefix + " 已导出 " + p.video + "，待复核 " + p.review.length + " 处");
 }
 
@@ -99,7 +140,8 @@ export async function start(input: Request) {
   if (!guard) throw Error("同一计划正在制作，请用 dramaStatus 查询进度");
   try {
     const series = readPlan(id);
-    const { allowed, report } = await checklist(series, input);
+    const checked = await checklist(series, input);
+    const { allowed, report } = checked;
     if (!input.confirmation || input.confirmation !== report.confirmation)
       throw Error("拍摄清单已失效或未确认，请重新调用 dramaPreflight 后确认");
     const selected = selectStories(series.script, input.episodes);
@@ -129,7 +171,7 @@ export async function start(input: Request) {
       const preview = await prepareCasting(id, series, casting, input, wait, allowed);
       if (preview) return preview;
       for (const story of selected) {
-        const paused = await makeEpisode(id, series, story, allowed);
+        const paused = await makeEpisode(id, series, story, checked);
         if (paused) return paused;
       }
       series.phase = "所选集已导出";
@@ -139,12 +181,17 @@ export async function start(input: Request) {
       throw err;
     } finally {
       writePlan(id, series);
+      for (const story of selected) {
+        const progress = series.episodes[story.number];
+        if (progress && !progress.video) publish(screening(id, series, story, false), story);
+      }
     }
     return {
       planId: id,
       episodes: selected.map((story) => {
         const result = series.episodes[story.number];
-        return { number: story.number, video: result.video, needsReview: result.review?.length };
+        const view = screening(id, series, story, false, status(result.exportJob!, true).exportInfo);
+        return { number: story.number, video: result.video, needsReview: result.review?.length, ...publish(view, story) };
       }),
     };
   } finally {

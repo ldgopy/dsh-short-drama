@@ -101,6 +101,7 @@ async function verify() {
   assert.equal(checkList.maxVideoRequests, 1);
   assert.equal((await call("dramaProduce", args)).confirmation, checkList.confirmation);
   const job = await call("dramaProduce", checkList.produceArgs);
+  assert.deepEqual(job.reviewLinks, [checkList.reviews[0].reviewLink]);
   const outcome = await ctx.jobs.wait(job.jobId, timeout, agent.id);
   if (phase === "restart") {
     assert.equal(outcome.status, "failed");
@@ -116,6 +117,11 @@ async function verify() {
   assert.equal(report.decoded, true);
   assert.deepEqual([report.width, report.height, report.frameCount], [720, 1280, 144]);
   assert.equal(episode.videoRequests.queued, 1);
+  assert.equal(episode.version, 1);
+  assert.match(episode.cutLink, /粗剪合集/);
+  assert.equal(episode.reviewLink, job.reviewLinks[0]);
+  assert.equal(episode.shotReviews[0].at, 2);
+  assert.match(readFileSync(episode.reviewPage, "utf8"), /data:video\/mp4;base64,/);
   const done = await call("dramaPreflight", args);
   assert.equal(done.maxVideoRequests, 0);
   const replay = await call("dramaProduce", done.produceArgs);

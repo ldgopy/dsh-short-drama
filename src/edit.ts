@@ -4,7 +4,7 @@ import { draftEpisode } from "./draft.ts";
 import { getJob } from "./jobs.ts";
 import { hash } from "./content.ts";
 import { extract } from "./media.ts";
-import { captionPolicy, normalize, readReviews, sameReading, type Report } from "./dialogue.ts";
+import { captionPolicy, closeReading, normalize, readReviews, sameReading, type Report } from "./dialogue.ts";
 import { episode, type Span } from "./spec.ts";
 import type { Scene, Script, Story } from "./contract.ts";
 import { portraitScene, wardrobe, type Library, type Reference } from "./story.ts";
@@ -38,7 +38,8 @@ function possibleMisread(s: Report["speech"][number]) {
     normalize(s.caption).replace(/[她它]/g, "他") !== normalize(s.text).replace(/[她它]/g, "他"));
 }
 
-export async function evaluate(jobId: number, scene: Scene, refs: Library, needsPortrait = true): Promise<Take> {
+export async function evaluate(jobId: number, scene: Scene, refs: Library, needsPortrait = true,
+  quality: Script["quality"] = "light"): Promise<Take> {
   const { report, file } = source(jobId);
   const info = await scanSource(file);
   const { motion, duration, audio } = info;
@@ -51,15 +52,18 @@ export async function evaluate(jobId: number, scene: Scene, refs: Library, needs
     retake ||= required;
   }
   if (!audio && scene.lines.length) issue("对白镜头无声", 150);
-  if (report.unmatched.length) issue("未对齐台词 " + report.unmatched.join("、"), 40 + report.unmatched.join("").length);
+  const listenOnly = quality === "light" && audio && report.unmatched.length > 0 &&
+    !report.speech.some((s) => s.mixed || s.suspected) &&
+    closeReading(scene.lines.map((l) => l.text).join(""), report.speech.map((s) => s.text).join(""));
+  if (report.unmatched.length) issue("未对齐台词 " + report.unmatched.join("、"), 40 + report.unmatched.join("").length, !listenOnly);
   if (report.speech.some((s) => s.mixed)) issue("提示词可能混读", 42);
   const unclear = report.speech.filter((s) => !s.caption && !s.extra && !report.autoMute.some(([a]) => a === s.start));
-  if (unclear.length) issue("有待听辨的语音", unclear.some((s) => normalize(s.text).length > 1) ? 18 : 0);
+  if (unclear.length) issue("有待听辨的语音", unclear.some((s) => normalize(s.text).length > 1) && !listenOnly ? 18 : 0);
   const misread = report.speech.filter(possibleMisread);
   if (misread.length) {
     const spoken = (s: string) => normalize(s).replace(/〇/g, "零").replace(/[她它]/g, "他");
     const risky = misread.filter((s) => !sameReading(spoken(s.text), spoken(s.caption!)));
-    if (risky.length) issue("疑似错读 " + risky.map((s) => s.caption).join("、"), 12 * risky.length);
+    if (risky.length) issue("疑似错读 " + risky.map((s) => s.caption).join("、"), 12 * risky.length, !listenOnly);
     else issue("同音字待复听", 2, false);
   }
   if (portraitScene(scene) && !refs.get(scene.people[0])?.picture && !portraits(report).length)
@@ -125,7 +129,9 @@ type Segment = { shot: string; at: number; sourceFrame: number; frames: number }
 export function speechNotes(takes: Take[], segments: Segment[]) {
   return takes.flatMap((take, i) => {
     if (!take.problems.some((p) => /听辨|混读|同音字|错读|音色漂移/.test(p))) return [];
-    const { report } = source(take.jobId);
+    let report: Report;
+    try { report = source(take.jobId).report; }
+    catch { return []; } // 旧质检文件缺失时，保留其余镜头的复听索引。
     return report.speech.flatMap((s) => {
       if (s.extra || report.autoMute.some(([a]) => a === s.start)) return [];
       if (s.caption && !s.mixed && !s.voiceMismatch && !possibleMisread(s)) return [];
@@ -232,6 +238,8 @@ export async function assemble(name: string, script: Script, story: Story, takes
   });
   const timeline = input.submission.timeline.flatMap((clip, index) => {
     const take = takes[index];
+    const restored = input.notes.find((n) => n.id === clip.shot)?.restored;
+    if (restored) take.edits.push("按剧本补齐同音字幕 " + restored + " 处");
     if (clip.crop) take.edits.push("裁掉原片内嵌文字");
     if (clip.subtitles.some((s) => "centerY" in s && s.centerY)) take.edits.push("移动字幕避开原片文字");
     if (clip.mute?.length) take.edits.push("静音独立多读段 " + clip.mute.length + " 处");

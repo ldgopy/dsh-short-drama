@@ -27,6 +27,8 @@ type Context = VideoContext & {
 };
 
 export function apply(ctx: Context) {
+  // 同一会话开拍时直接把逐镜页交给对话，不再查询一次完整剧本。重启后仍可用 dramaStatus 找回。
+  const links = new Map<string, string[]>();
   for (const action of Object.keys(actions) as Action[]) {
     const parameters = z.toJSONSchema(actions[action], {
       target: "draft-7", io: "input",
@@ -57,7 +59,11 @@ export function apply(ctx: Context) {
         }
         if (action === "dramaPreflight" || (action === "dramaProduce" && !actions.dramaProduce.parse(args).confirmation)) {
           const input = actions.dramaPreflight.parse(args);
-          return invoke("dramaPreflight", input, await resolveVideo(ctx, "dramaPreflight", input), exec.signal);
+          const result = await invoke("dramaPreflight", input, await resolveVideo(ctx, "dramaPreflight", input), exec.signal);
+          const report: { confirmation: string; reviews: { reviewLink?: string }[] } = JSON.parse(result);
+          links.set(report.confirmation, report.reviews.flatMap((r) => r.reviewLink ? [r.reviewLink] : []));
+          if (links.size > 32) links.delete(links.keys().next().value!);
+          return result;
         }
         if (action === "dramaStatus") {
           const { planId, library } = actions.dramaStatus.parse(args);
@@ -85,9 +91,9 @@ export function apply(ctx: Context) {
         const video = "planId" in input ? await resolveVideo(ctx, action, input) : undefined;
         const task = "planId" in input ? {
           label: "短剧制作 " + input.planId,
-          completed: "请用 dramaStatus 查看定妆、待确认的新参考或导出结果 " + input.planId,
+          completed: "请用 dramaStatus 查询 " + input.planId + "，展示粗剪、逐镜预览和重点复核镜头，制作中请勿重复提交",
           cancelled: "停止后续镜头。已提交的素材仍会就绪，可用原计划续作。",
-          response: { planId: input.planId },
+          response: { planId: input.planId, reviewLinks: links.get(input.confirmation!) },
         } : {
           label: "准备短剧资源 " + input.quality,
           completed: "短剧资源已就绪 " + input.quality,

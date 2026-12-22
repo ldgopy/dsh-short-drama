@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { parse } from "yaml";
 import { pack } from "./package.mjs";
 
-const root = mkdtempSync(join(tmpdir(), "短剧 test-"));
+const root = mkdtempSync(join(tmpdir(), "短剧 test #50% (预览)-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 process.env.DRAMA_HOME = root;
 delete process.env.DRAMA_NODE;
@@ -94,11 +94,12 @@ test("a GUI with no Node on PATH can save and reopen a legacy-compatible plan wi
   t.after(() => { process.env.PATH = oldPath; });
   process.env.PATH = root;
   const { call } = harness({ "drama-test": local });
-  const plan = await call("dramaPlan", story);
+  const legacy = { ...story, retakes: 1 };
+  const plan = await call("dramaPlan", legacy);
   assert.equal(plan.planId, "le68afda09e84b2795a970710"); // Same input and provider on 0.3.2.
   assert.equal(plan.episodes[0].maxVideoRequests, 2);
   assert.equal(plan.submitted, false);
-  assert.deepEqual(await call("dramaPlan", story), plan);
+  assert.deepEqual(await call("dramaPlan", legacy), plan);
   const input = { planId: plan.planId };
   const pre = await call("dramaPreflight", input);
   assert.equal(pre.videoModel, "MiniMax-H3");
@@ -118,7 +119,48 @@ test("a GUI with no Node on PATH can save and reopen a legacy-compatible plan wi
   assert.equal(progress.phase, "已规划");
   assert.equal(progress.active, false);
   assert.equal(progress.episodes[0].state, "未制作");
+  assert.equal(progress.episodes[0].reviewLink, pre.reviews[0].reviewLink);
+  assert.equal(progress.episodes[0].shotReviews[0].state, "待拍");
   await assert.rejects(harness().call("dramaProduce", { planId: plan.planId }), /恢复原计划/);
+});
+
+test("Harness links round-trip local paths and every selected scene is readable without scripts", async () => {
+  const { call } = harness({ local });
+  const role = (name) => ({ name, look: "长发", voice: "温和" });
+  const line = { who: "旁白", text: "月出<东山>&远方。" };
+  const script = { ...story, cast: [role("客"), role("旁白")], episodes: [...story.episodes, {
+    number: 3, title: "江上", shots: [
+      { seconds: 4, visual: "江水", lines: [line] },
+      { seconds: 6, visual: "转身<script>bad()</script>", people: ["客"], portrait: true, followPrevious: true },
+    ],
+  }] };
+  const { planId, notes } = await call("dramaPlan", script);
+  const preflight = await call("dramaPreflight", { planId });
+  assert.equal(preflight.maxVideoRequests, 3);
+  assert.deepEqual(preflight.reviews.map((r) => r.number), [1, 3]);
+  const review = readFileSync(preflight.reviews[1].reviewPage, "utf8");
+  assert.match(review, /转身&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+  assert.doesNotMatch(review, /<script>bad\(\)/);
+  assert(notes.some((n) => n.startsWith("第3集第2镜") && n.includes("已取消提前定妆")));
+  const scope = { planId, episodes: [3] };
+  const pre = await call("dramaPreflight", scope);
+  const board = await call("dramaRehearse", scope);
+  assert.deepEqual(pre.shots[0].lines, [line]);
+  assert.deepEqual(pre.shots[1].people, ["客"]);
+  assert.equal(pre.shots[1].followPrevious, true);
+  for (const [link, file] of [[pre.sheetLink, pre.sheet], [board.pageLink, board.page]]) {
+    const [, path] = /^\[.+?\]\(<([^<>#?\s\\]+)>\)$/.exec(link);
+    assert.doesNotMatch(path, /^file:/i);
+    assert.equal(decodeURIComponent(path), file.replaceAll("\\", "/"));
+    const html = readFileSync(file, "utf8").replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
+    assert.match(html, /第 3 集 · 第 1 镜/);
+    assert.match(html, /旁白（画外音）.*月出&lt;东山&gt;&amp;远方。/);
+    assert.match(html, /第 3 集 · 第 2 镜/);
+    assert.match(html, /转身&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+    assert.match(html, /出镜　客.*接上镜/);
+    assert.doesNotMatch(html, /落叶|第 1 集/);
+  }
+  assert.deepEqual(await call("dramaProduce", scope), pre);
 });
 
 test("a long preflight reports the whole scope even when the detailed list is truncated", async () => {
@@ -130,7 +172,11 @@ test("a long preflight reports the whole scope even when the detailed list is tr
   assert.equal(info.shots.length, 20);
   assert.equal(info.truncated, true);
   assert.equal(info.episodes[0].pending.length, 22);
-  assert.match(readFileSync(info.sheet, "utf8"), /第 22 镜/);
+  const html = readFileSync(info.sheet, "utf8");
+  const links = [...html.matchAll(/href="#(ep\d+-shot\d+)"/g)].map((m) => m[1]);
+  assert.deepEqual(links, episode.shots.map((_, i) => "ep1-shot" + (i + 1)));
+  assert.deepEqual([...html.matchAll(/<section id="([^"]+)"/g)].map((m) => m[1]), links);
+  assert.match(html, /第 22 镜/);
 });
 
 test("offline table read needs no provider, never executes script text and flags overlong dialogue", async () => {

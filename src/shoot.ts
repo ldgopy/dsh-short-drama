@@ -4,7 +4,30 @@ import { host, parameters } from "./h3.ts";
 import type { Episode } from "./spec.ts";
 import type { Story, Script } from "./contract.ts";
 import type { Series, Progress } from "./plans.ts";
-import { makeShot, shootOrder, type Library } from "./story.ts";
+import { makeShot, portraitScene, shootOrder, type Library } from "./story.ts";
+
+export function concurrency() {
+  return Math.max(1, Math.min(4, parseInt(process.env.H3_CONCURRENCY ?? "2", 10) || 1));
+}
+
+// 与 capture 的写入规则对应。跨过等待中的镜头时，也必须尊重该镜将来可能产生的参考。
+export function independentShots(story: Story, order: number[], completed: number, refs: Library) {
+  const pictures = new Set<string>();
+  const voices = new Set<string>();
+  const ready: number[] = [];
+  for (const i of order.slice(completed)) {
+    const scene = story.shots[i];
+    if (i !== order[completed] && !scene.followPrevious &&
+        ![...scene.people, ...scene.objects].some((name) => pictures.has(name)) &&
+        !scene.lines.some((line) => voices.has(line.who))) ready.push(i);
+    if (portraitScene(scene)) pictures.add(scene.people[0]);
+    if (!scene.people.length && scene.objects.length === 1 && !refs.get(scene.objects[0])?.picture)
+      pictures.add(scene.objects[0]);
+    // 后续样本只参与本地声纹比对，已锁定的主音色不会被覆盖。
+    for (const { who } of scene.lines) if (!refs.get(who)?.voice) voices.add(who);
+  }
+  return ready;
+}
 
 // 旧计划已提交的镜头按原始顺序恢复，预检与执行必须使用同一镜号。
 export function orderFor(script: Script, story: Story, refs: Library, p?: Progress) {

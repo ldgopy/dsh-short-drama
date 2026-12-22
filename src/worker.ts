@@ -7,6 +7,7 @@ import { writeAtomic } from "./media.ts";
 import { closeSpeech, review } from "./review.ts";
 import { getJob, kick, mark, type Task } from "./jobs.ts";
 import { download, poll, submit } from "./h3.ts";
+import { concurrency } from "./shoot.ts";
 import { render } from "./render.ts";
 import { closeVisionModels } from "./visionModels.ts";
 import type { Span } from "./spec.ts";
@@ -24,7 +25,7 @@ db.exec(
   "update shots set state='unknown',error='提交时被中断，请补录远端任务号' where state='submitting';" +
     "update jobs set state='waiting' where state='processing'",
 );
-const limit = Math.max(1, Math.min(4, parseInt(process.env.H3_CONCURRENCY || "1") || 1));
+const limit = concurrency();
 async function advance(task: Task) {
   if (task.state === "queued") {
     db.prepare("update shots set state='submitting' where key=?").run(task.key);

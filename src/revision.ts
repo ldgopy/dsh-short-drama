@@ -3,7 +3,7 @@ import { hash } from "./content.ts";
 import type { Preflight, Scene, Script } from "./contract.ts";
 import { sourceTask } from "./jobs.ts";
 import { playback, type Series } from "./plans.ts";
-import { unique } from "./spec.ts";
+import { unique, type Span } from "./spec.ts";
 import { db } from "./storage.ts";
 import { validate } from "./story.ts";
 
@@ -17,6 +17,23 @@ function assets(scene: Scene) {
   return [...scene.people, ...scene.objects, ...scene.lines.map((line) => line.who)];
 }
 
+// 用户看到的是剪过的镜头。跨越闪帧等已剪除区间时只数实际入剪的帧，不能把删掉的部分接回来。
+export function trimTake(keep: Span[], head = 0, tail = 0): Span[] {
+  const spans = keep.map(([a, b]) => [Math.round(a * 24), Math.round(b * 24)]);
+  const from = Math.round(head * 24);
+  const to = spans.reduce((n, [a, b]) => n + b - a, 0) - Math.round(tail * 24);
+  if (to <= from) throw Error("剪掉的时长过长，至少保留一帧");
+  let offset = 0;
+  const result: Span[] = [];
+  for (const [a, b] of spans) {
+    const start = Math.max(a, a + from - offset);
+    const end = Math.min(b, a + to - offset);
+    if (end > start) result.push([start / 24, end / 24]);
+    offset += b - a;
+  }
+  return result;
+}
+
 // 返工只创建子计划。冻结各镜最终选中的任务和剪辑区间，不依赖后续缓存命中。
 export function fork(parent: string, original: Series, change: NonNullable<Preflight["revision"]>) {
   const episode = change.episode;
@@ -26,14 +43,23 @@ export function fork(parent: string, original: Series, change: NonNullable<Prefl
       progress.takes.length !== before.shots.length) throw Error("返工要求该集已完整导出，请先检查原计划");
   unique(change.shots, (v) => v.shot);
   const story = structuredClone(before);
-  for (const { shot, ...edits } of change.shots) {
+  const trims = new Map<number, { trimStart?: number; trimEnd?: number }>();
+  for (const { shot, trimStart, trimEnd, ...edits } of change.shots) {
     if (!story.shots[shot - 1]) throw Error("返工镜号不存在 " + shot);
-    Object.assign(story.shots[shot - 1], edits);
+    if (trimStart || trimEnd) {
+      if (Object.keys(edits).length || change.cascade) throw Error("同一镜头的本地裁剪不能与重拍或接戏扩拍混用");
+      trims.set(shot, { trimStart, trimEnd });
+    }
+    const scene = story.shots[shot - 1];
+    Object.assign(scene, edits);
+    if (edits.people && !edits.outfits && scene.outfits)
+      scene.outfits = scene.outfits.filter((o) => scene.people.includes(o.who));
   }
   const script = { ...original.script, episodes: [story], retakes: change.retakes ?? 0 };
   validate(script);
   const requested = change.shots.map((v) => v.shot).sort((a, b) => a - b);
-  const chain = new Set(requested);
+  const reshoots = requested.filter((n) => !trims.has(n));
+  const chain = new Set(reshoots);
   const continuity: number[] = [];
   for (const [i, scene] of story.shots.entries()) {
     if (scene.followPrevious && chain.has(i) && !chain.has(i + 1)) {
@@ -41,7 +67,7 @@ export function fork(parent: string, original: Series, change: NonNullable<Prefl
       continuity.push(i + 1);
     }
   }
-  const remake = change.cascade ? [...chain].sort((a, b) => a - b) : requested;
+  const remake = change.cascade ? [...chain].sort((a, b) => a - b) : reshoots;
   const touched = new Set(remake.flatMap((n) => [...assets(before.shots[n - 1]), ...assets(story.shots[n - 1])]));
   const review = original.script.episodes.flatMap((e) => {
     const shared = new Set<string>();
@@ -53,11 +79,18 @@ export function fork(parent: string, original: Series, change: NonNullable<Prefl
     });
     return shots.length ? [{ episode: e.number, shots, shared: [...shared] }] : [];
   });
-  const frozen = playback(progress).filter(({ index }) => !remake.includes(index + 1));
-  for (const { take, index } of frozen) sourceTask(take.jobId, "shot" + (index + 1));
+  const frozen = structuredClone(playback(progress).filter(({ index }) => !remake.includes(index + 1)));
+  for (const { take, index } of frozen) {
+    sourceTask(take.jobId, "shot" + (index + 1));
+    const trim = trims.get(index + 1);
+    if (trim) {
+      take.keep = trimTake(take.keep, trim.trimStart, trim.trimEnd);
+      take.edits.push("按要求剪去开头 " + (trim.trimStart ?? 0) + " 秒、结尾 " + (trim.trimEnd ?? 0) + " 秒");
+    }
+  }
   const retained = frozen.map(({ index }) => index + 1);
   const text = ({ visual, seconds, lines }: Scene) => ({ visual, seconds, lines });
-  const changes = requested.map((shot) => ({ shot, before: text(before.shots[shot - 1]), after: text(story.shots[shot - 1]) }));
+  const changes = requested.map((shot) => ({ shot, before: text(before.shots[shot - 1]), after: text(story.shots[shot - 1]), ...trims.get(shot) }));
   const revision = { parent, episode, requested, remake, retained, continuity, review, changes };
   const derived: Series = {
     script, revision, refs: original.refs, phase: "返工已规划",

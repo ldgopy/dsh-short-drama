@@ -1,8 +1,10 @@
 import { readPlan, lockPlan, playback } from "./plans.ts";
 import { status, getJob } from "./jobs.ts";
-import { outputPaths, speechNotes } from "./edit.ts";
+import { outputPaths } from "./edit.ts";
 import { asset } from "./media.ts";
 import { canApprove } from "./casting.ts";
+import { fileLink } from "./preview.ts";
+import { screening, publish } from "./dailies.ts";
 import type { Reference } from "./story.ts";
 
 function preview(ref?: Reference) {
@@ -32,10 +34,16 @@ function progress(jobId: number | undefined, active: boolean) {
 }
 
 export function summary(id: string) {
-  const series = readPlan(id);
   const check = lockPlan(id);
-  check?.close();
-  const active = !check;
+  try {
+    return describe(id, !check);
+  } finally {
+    check?.close();
+  }
+}
+
+function describe(id: string, active: boolean) {
+  const series = readPlan(id);
   return {
     planId: id, title: series.script.title, videoProvider: series.script.videoProvider, videoModel: series.script.videoModel,
     quality: series.script.quality ?? "light", active, phase: series.phase, error: series.error,
@@ -46,7 +54,8 @@ export function summary(id: string) {
       const ref = series.refs.find(([who]) => who === person.name)?.[1];
       return ref?.picture || ref?.voice ? [{ who: person.name, actorId: id + "_" + (i + 1), ...preview(ref) }] : [];
     }),
-    casting: { mode: series.script.casting ?? "auto", gallery: series.gallery, items: series.casting?.map((c) => ({
+    casting: { mode: series.script.casting ?? "auto", gallery: series.gallery,
+      galleryLink: series.gallery && fileLink("打开定妆预览", series.gallery), items: series.casting?.map((c) => ({
       who: c.who, studio: c.studio, revision: c.revision, approved: !!c.approved,
       previewId: c.previewId, canApprove: !c.approved && canApprove(c), problems: c.problems,
       preview: preview(c.candidate), video: c.jobId && status(c.jobId).shots[0]?.file,
@@ -58,12 +67,15 @@ export function summary(id: string) {
       const ordered = p && playback(p);
       const finished = p?.exportJob && p.video ? status(p.exportJob, true) : undefined;
       const video = finished?.video;
+      const view = screening(id, series, story, active, video ? finished?.exportInfo : undefined);
       let state = "未制作";
       if (p) state = active ? "制作中" : "待恢复";
       if (video) state = p.review?.length ? "已导出，待复核" : "已导出";
       return {
         number: story.number, title: story.title, state, shots: story.shots.length, completed: p?.takes.length ?? 0,
+        ...publish(view, story, !active), shotReviews: view.shotReviews,
         videoRequests: p?.videoRequests,
+        pendingJobs: p?.pendingJobs,
         takes: ordered?.map(({ index, take }) => ({ shot: index + 1, jobId: take.jobId })),
         shootOrder: p?.order?.map((i) => i + 1),
         ...progress(p?.video ? undefined : entry, active),
@@ -71,7 +83,7 @@ export function summary(id: string) {
         edits: ordered?.flatMap(({ take, index }) => take.edits.map((s) => (index + 1) + "镜 " + s)),
         review: p?.review,
         voiceChecks: ordered?.flatMap(({ take, index }) => (take.voiceChecks ?? []).map((s) => ({ shot: index + 1, ...s }))),
-        listenAt: finished?.exportInfo && speechNotes(ordered.map(({ take }) => take), finished.exportInfo.segments),
+        listenAt: view.listenAt,
       };
     }),
   };

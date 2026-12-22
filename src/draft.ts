@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { cachedVision, captionPolicy, compare, readReviews, type DialogueReport } from "./dialogue.ts";
+import { cachedVision, captionPolicy, compare, readReviews, restoreCaptions, type DialogueReport } from "./dialogue.ts";
 import { getJob } from "./jobs.ts";
 import { cachedProbe, type Media } from "./media.ts";
 import { draft, episode, unique, type Span } from "./spec.ts";
@@ -85,6 +85,9 @@ export async function draftEpisode(input: z.infer<typeof draft>) {
         props: shot.props,
       });
       const { speech, flags, unmatched, autoMute } = compare(shot, report.speech);
+      const missing = speech.filter((part) => !part.caption);
+      restoreCaptions(shot, speech);
+      const restored = missing.filter((part) => part.caption).length;
       const frames = report.frames.some((f) => f.text.some((line) => line.topRatio == null))
         ? (cachedVision(tasks[index].file, shot)?.frames ?? report.frames)
         : report.frames;
@@ -126,8 +129,8 @@ export async function draftEpisode(input: z.infer<typeof draft>) {
           muted: mute?.some(([start]) => start === s.start),
           extra: s.extra,
         }));
-      if (flags.length || report.flags.length || review.length || unmatched.length || crop)
-        notes.push({ id, flags: [...new Set([...report.flags, ...flags])], crop, review, unmatched });
+      if (flags.length || report.flags.length || review.length || unmatched.length || crop || restored)
+        notes.push({ id, flags: [...new Set([...report.flags, ...flags])], crop, review, unmatched, restored });
     }
   }
   unique(shots, (s) => s.id);
