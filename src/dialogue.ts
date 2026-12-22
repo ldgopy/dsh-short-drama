@@ -126,11 +126,11 @@ export function closeReading(expected: string, heard: string) {
   if (text.length < 8 || !/^[\u3400-\u9fff]+$/u.test(text + transcript)) return false;
   const protectedWords = /[零〇一二三四五六七八九十百千万亿两不没未别无莫非否勿]/g;
   if (text.match(protectedWords)?.join("") !== transcript.match(protectedWords)?.join("")) return false;
-  const hit = align(phones(text), phones(transcript));
-  // 整句需基本读全，明显的前后杂音、漏句和额外长段不豁免。
+  if (text.length !== transcript.length) return false;
+  // 不能用匹配到的子串掩盖开头或结尾混进的字，也不放过中间漏字。
+  const a = phones(text), b = phones(transcript);
   const tolerance = Math.min(2, Math.floor(text.length / 14));
-  return hit.start + transcript.length - hit.end <= 2 &&
-    Math.round((1 - hit.score) * text.length) <= tolerance;
+  return a.length === b.length && a.filter((v, i) => v !== b[i]).length <= tolerance;
 }
 
 export function compare(shot: Shot, segments: Segment[]) {
@@ -214,7 +214,9 @@ export function compare(shot: Shot, segments: Segment[]) {
       (coverage >= 0.8 || !script) &&
       normalize(m.text).length >= 3;
     // VAD 可能把提示词和正式台词分在同一段，不能整段剪掉。
-    const mixed = shared && (extra || m.suspected);
+    // 两路语音在单声道转写中可能被连成一段，夹入大量无关文字仍会命中部分原稿。
+    const overflow = script.length > 0 && normalize(m.text).length >= script.length + 3;
+    const mixed = shared && (extra || m.suspected || overflow);
     return { ...m, extra: extra && !mixed, mixed };
   });
   const lines = expected.map((line) => ({ line, score: align(normalize(line), transcript).score }));

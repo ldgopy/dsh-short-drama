@@ -8,7 +8,7 @@ import { closeVisionModels } from "./visionModels.ts";
 import { enqueue, findTask, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
 import { episode } from "./spec.ts";
 import type { Request, Story } from "./contract.ts";
-import { assemble, capture, evaluate, previousFrame } from "./edit.ts";
+import { assemble, capture, evaluate, previousFrame, selectTake } from "./edit.ts";
 import { publish, screening } from "./dailies.ts";
 import { prepareCutPreview } from "./screening.ts";
 
@@ -72,7 +72,8 @@ async function makeEpisode(id: string, series: Series, story: Story, { prepare, 
       e.shots.some((s, i) => (e.number > story.number || (e.number === story.number && order.indexOf(i) > p.takes.length)) &&
         s.people.includes(scene.people[0])));
     while (p.attempts.length <= series.script.retakes && p.attempts.every((a) => a.retake ?? a.cost > 0)) {
-      series.phase = prefix + " " + (index + 1) + "/" + story.shots.length + " 镜 第" + (p.attempts.length + 1) + "次";
+      series.phase = prefix + " " + (index + 1) + "/" + story.shots.length + " 镜 " +
+        (p.attempts.length ? "自动补拍第" + p.attempts.length + "次" : "首拍");
       if (!p.current) {
         p.current = p.pendingJobs?.[index + 1] ?? await submit(index, p.attempts.length, anchor);
         if (!p.current) {
@@ -101,7 +102,7 @@ async function makeEpisode(id: string, series: Series, story: Story, { prepare, 
       console.error(prefix + "第" + (index + 1) + "镜 · " + (reviewed.retake ? "重点复核" :
         reviewed.problems.length ? "待复核" : "质检通过") + " " + (page.reviewLink ?? page.reviewError));
     }
-    const best = p.attempts.find((a) => a.retake === false) ?? p.attempts.reduce((a, b) => a.cost <= b.cost ? a : b);
+    const best = selectTake(p.attempts);
     if (scene.followPrevious && !anchor) best.problems.push("上镜末尾没有干净参考帧，请复核接戏");
     if (p.attempts.length > 1) best.edits.push("比较" + p.attempts.length + "次拍摄，选用任务" + best.jobId);
     await capture(scene, best, refs, series.script);
@@ -127,7 +128,7 @@ async function makeEpisode(id: string, series: Series, story: Story, { prepare, 
     p.review.push(range + "秒 " + issue.reason);
   }
   if (info.visualCheck.truncated) p.review.push("画面告警超过 40 组，请查看各镜原始质检记录");
-  for (const issue of info.speechCheck.issues) p.review.push(issue.at + "秒 请复听对白");
+  for (const issue of info.speechCheck.issues) p.review.push(issue.at + "秒 " + issue.reason);
   writePlan(id, series);
   await prepareCutPreview(result.video);
   publish(screening(id, series, story, false, info), story);

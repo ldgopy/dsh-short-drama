@@ -34,6 +34,7 @@ function edition(series: Series) {
 // 旧计划曾把整句近音也算作重拍。只在能核实是纯识别差异时降为复听，不改历史选片和计费记录。
 function mayNeedRetake(take: Take, scene: Scene, light: boolean) {
   if (!(take.retake ?? take.cost > 0)) return false;
+  if (take.soundRisk != null) return true;
   if (light && take.problems.some((s) => s.startsWith("未对齐台词")) &&
       take.problems.every((s) => /^(未对齐台词|有待听辨|疑似错读|同音字)/.test(s))) {
     try {
@@ -71,7 +72,9 @@ export function screening(id: string, series: Series, story: Story, active: bool
     const shot = i + 1;
     const name = "shot" + shot;
     const current = i === next ? p?.current : undefined;
-    const take = selected.get(i) ?? (i === next && !current ? p?.attempts.at(-1) : undefined);
+    const prior = i === next ? p?.attempts : undefined;
+    const take = selected.get(i) ?? (!current ? prior?.at(-1) : undefined);
+    const attempts = take?.attempts ?? prior?.map((a) => ({ jobId: a.jobId, problems: a.problems, selected: false }));
     const jobId = take?.jobId ?? current ?? p?.pendingJobs?.[shot];
     const task = jobId ? findTask(jobId, name) : undefined;
     const raw = task?.state === "ready" && existsSync(task.file) ? task.file : undefined;
@@ -79,11 +82,12 @@ export function screening(id: string, series: Series, story: Story, active: bool
     const warnings = alerts.filter((a) => a.shot === name);
     const problems = [...take?.problems ?? [], ...warnings.map((a) => `粗剪 ${a.at} 秒 · ${a.reason}`)];
     const priority = !!take && (mayNeedRetake(take, scene, series.script.quality !== "high") ||
-      warnings.some((w) => /相似度低|混读|读出提示词/.test(w.reason)));
+      warnings.some((w) => /相似度低|混读|读出提示词|剧本外语音|连续静音/.test(w.reason)));
     const edits = take?.edits?.filter((s) => !s.startsWith("比较")) ?? [];
-    const state = shotState(take, priority, problems, edits, !!video, task?.state, !!raw, active);
+    const state = current && prior?.length && active ? "自动补拍中" :
+      shotState(take, priority, problems, edits, !!video, task?.state, !!raw, active);
     return {
-      shot, state, priority, problems, jobId, video: raw, videoLink: raw && fileLink(`第 ${story.number} 集第 ${shot} 镜原片`, raw),
+      shot, state, priority, problems, attempts, jobId, video: raw, videoLink: raw && fileLink(`第 ${story.number} 集第 ${shot} 镜原片`, raw),
       at: segments?.length ? +segments[0].at.toFixed(3) : undefined,
       cutSeconds: segments?.length ? +(segments.reduce((n, s) => n + s.frames, 0) / 24).toFixed(2) : undefined,
       appliedEdits: video ? edits : [], plannedEdits: video ? [] : edits,
@@ -114,6 +118,7 @@ export function publish(view: Screening, story: Story, write = true) {
   const ready = !reviewError && existsSync(reviewPage);
   return {
     version, priorityShots, reviewError, reviewPage: ready ? reviewPage : undefined,
+    unresolvedShots: video ? priorityShots : undefined,
     reviewLink: ready ? fileLink(`第 ${episode} 集 · V${version} 逐镜预览与质检`, reviewPage) : undefined,
     cutLink: video && fileLink(`第 ${episode} 集 · V${version} 粗剪合集`, video),
     previousCutLink: previousVideo && fileLink(`第 ${episode} 集 · V${version - 1} 上一版`, previousVideo),

@@ -25,6 +25,8 @@ const { closeReading, compare, restoreCaptions } = await import("../lib/dialogue
 const { independentShots, prepareShot } = await import("../lib/shoot.js");
 const { checklist } = await import("../lib/preflight.js");
 const { trimTake } = await import("../lib/revision.js");
+const { assess, selectTake } = await import("../lib/edit.js");
+const { verify } = await import("../lib/inspect.js");
 const { hash } = await import("../lib/content.js");
 const { importAsset } = await import("../lib/imports.js");
 after(() => {
@@ -40,6 +42,131 @@ const shot = (names, visual = "面对镜头", rest = {}) => ({ people: names, se
 const story = (shots, extra = {}) => plan.parse({ title: "测试", style: "写实", cast, retakes: 0,
   episodes: [{ number: 1, title: "试拍", shots }], ...extra });
 const scenes = [shot(people), shot(["周岚"], "正面近景"), shot(["陈功"], "正面近景"), shot(people, "两人握手", { followPrevious: true })];
+
+const scan = { audio: true, duration: 8, audioDuration: 8, loudnessLufs: -14, truePeakDbfs: -1,
+  silence: [], motion: { counts: {}, events: [] } };
+const spoken = (text, start, end) => ({ text, start, end });
+function evaluateFixture(text, speech, overrides = {}, visual = "江面", frames = []) {
+  const lines = text ? [{ who: "周岚", text }] : [];
+  const s = story([shot([], visual, { lines })]);
+  const { request } = makeShot(s, s.episodes[0], 0, 0, new Map());
+  const scene = s.episodes[0].shots[0];
+  if (frames.length) Object.assign(scene, { people: ["陈功"], objects: ["长江"], portrait: false });
+  return assess(1, scene, new Map(), { ...compare(request, speech), frames }, { ...scan, ...overrides });
+}
+
+test("real scan distinguishes a silent audio track and long gaps from audible sound", async () => {
+  const { ffmpegPath } = await import("../lib/runtime.js");
+  for (const silent of [true, false]) {
+    const file = join(root, "audio" + silent + ".mp4");
+    execFileSync(ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x240:rate=24",
+      "-f", "lavfi", "-i", silent ? "anullsrc" : "sine=frequency=440", "-t", "4",
+      "-af", "volume=0:enable='between(t,1,3)'", "-c:a", "aac", file], { windowsHide: true });
+    const result = await verify(file);
+    assert.equal(result.audio, true);
+    assert.equal(result.silence.length, 1);
+    const [a, b] = result.silence[0];
+    assert(Math.abs(a - (silent ? 0 : 1)) < 0.05 && Math.abs(b - (silent ? 4 : 3)) < 0.05);
+    assert(evaluateFixture("", [], result).retake);
+  }
+});
+
+test("silence, missing lines, simultaneous speakers and a contaminated narration require a retake", () => {
+  const text = "大江东去，浪淘尽，千古风流人物。";
+  for (const [speech, overrides] of [
+    [[], { audio: false }], [[], {}], [[spoken(text, 0, 6)], { loudnessLufs: -66 }],
+    [[spoken(text, 0, 6)], { audioDuration: 4 }], [[spoken(text, 0, 6)], { silence: [[3, 4]] }],
+    [[spoken("大江东去浪淘尽", 0, 4), spoken("千古风流人物", 3.5, 7)], {}],
+    [[spoken("按气虚时场那他是正藏大江东去浪淘尽存千化风流人物", 0.06, 8)], {}],
+  ]) {
+    const take = evaluateFixture(text, speech, overrides);
+    assert(take.retake && take.soundRisk >= 2, take.problems.join(","));
+    assert.deepEqual(take.mute, []);
+  }
+  assert(!evaluateFixture("", [], { audio: false }, "完全无声的黑场").retake);
+  assert(!closeReading("清风徐来水波不兴", "啊清风徐来水波不兴"));
+});
+
+test("long stray speech does not punch silent holes, but clean short repairs are kept", () => {
+  const bad = evaluateFixture("", [spoken("注忆力撑虚", 0.096, 2.48), spoken("神优长缠何须豪迈", 2.91, 6.59)],
+    { duration: 6.58 });
+  assert.equal(bad.retake, true);
+  assert.deepEqual(bad.mute, []);
+  const text = "遥想公瑾当年，小乔初嫁了，雄姿英发。";
+  const intro = spoken("遥想公瑾当年小乔出嫁了雄姿英发", 0.26, 5.26);
+  const tail = evaluateFixture(text, [intro, spoken("却千地碧云溪上大", 5.824, 7.76)],
+    { motion: { counts: {}, events: [{ kind: "cut", at: 5.625, frame: 135 }] } });
+  assert.deepEqual(tail.keep, [[0, 5.625]]);
+  assert.deepEqual(tail.mute, []);
+  assert.equal(tail.retake, false);
+  const short = evaluateFixture(text, [intro, spoken("某某某", 6, 6.45)]);
+  assert.deepEqual(short.mute, [[6, 6.45]]);
+  assert.equal(short.retake, false);
+  const covered = evaluateFixture(text, [intro, spoken("某某某", 5.25, 5.65)]);
+  assert.equal(covered.retake, true);
+  assert.deepEqual(covered.mute, []);
+});
+
+test("match narration levels within peak headroom, preserve explicitly quiet scenes", () => {
+  const line = "故垒西边，人道是，三国周郎赤壁。";
+  const words = [spoken(line, 0.5, 7)];
+  const low = evaluateFixture(line, words, { loudnessLufs: -28, truePeakDbfs: -7 });
+  assert.equal(low.retake, false);
+  assert(Math.abs(low.volume - 10 ** (6 / 20)) < 0.0001);
+  const quiet = evaluateFixture("", [spoken("无关的念白", 0.1, 7.5)], {}, "全程静音的水面");
+  assert.equal(quiet.retake, false);
+  assert.equal(quiet.volume, 0);
+});
+
+test("dense visual jumps and repeated background cuts trigger retakes, an isolated flash is trimmed", () => {
+  const motion = (...frames) => ({ motion: { counts: {}, events: frames.map((frame) =>
+    ({ kind: "cut", at: frame / 24, frame })) } });
+  const flash = evaluateFixture("", [], motion(48, 50));
+  assert.equal(flash.retake, false);
+  assert.deepEqual(flash.keep, [[0, 2], [50 / 24, 8]]);
+  const burst = evaluateFixture("", [], motion(48, 50, 51, 53, 55));
+  assert(burst.retake);
+  assert.deepEqual(burst.keep, [[0, 8]]);
+  const frames = [0.98, 0.97, 0.32, 0.36].map((v, i) =>
+    ({ at: 0.3 + i * 0.6, text: [], faceCount: 0, objects: { refSceneObject: v } }));
+  assert(evaluateFixture("", [], motion(28), "江边人物", frames).retake);
+  assert(!evaluateFixture("", [], motion(), "江边人物", frames).retake);
+});
+
+test("choose the pass, then audible footage and preserve reasons for discarded takes", () => {
+  const muted = { jobId: 11, cost: 70, soundRisk: 3, retake: true, problems: ["无声"] };
+  const jump = { jobId: 12, cost: 130, soundRisk: 0, retake: true, problems: ["画面连续突变"] };
+  const pass = { jobId: 13, cost: 2, soundRisk: 0, retake: false, problems: ["同音字待复听"] };
+  assert.equal(selectTake([muted, jump]).jobId, 12);
+  const result = selectTake([muted, jump, pass]);
+  assert.equal(result.jobId, 13);
+  assert.deepEqual(result.attempts.map((a) => a.selected), [false, false, true]);
+  assert.deepEqual(result.attempts[0].problems, ["无声"]);
+});
+
+test("separate voice directions, prioritize an independent portrait with narration, and simplify retry references", () => {
+  const line = { who: "周岚", text: "江山如画，一时多少豪杰。" };
+  const s = story([shot([], "无人空镜", { objects: ["江水"] }),
+    shot(["陈功"], "背影", { lines: [line], objects: ["江水"] }),
+    shot(["陈功"], "正面近景", { lines: [line], objects: ["江水"], portrait: true }),
+    shot([], "江上", { lines: [line], objects: ["江水"] })],
+    { style: "水墨动漫，男声古韵朗诵，画面不叠加字幕", objects: [{ name: "江水", look: "淡墨" }] });
+  const e = s.episodes[0];
+  assert.deepEqual(shootOrder(s, e, new Map()), [0, 2, 1, 3]);
+  const refs = new Map([["周岚", { voice: "narration" }], ["江水", { picture: "refRiverObject" }]]);
+  const prepare = (i, n = 0) => makeShot(s, e, i, n, refs).request;
+  assert.doesNotMatch(prepare(0).prompt, /男声|朗诵/);
+  assert.equal(prepare(1).prompt.split(line.text).length, 2);
+  assert(prepare(1).prompt.endsWith("“" + line.text + "”"));
+  assert.deepEqual(prepare(1).generate.images, []);
+  assert.deepEqual(prepare(3).generate.images, ["refRiverObject"]);
+  assert.deepEqual(prepare(3, 1).generate.images, []);
+  assert.deepEqual(prepare(3, 1).generate.voices, ["narration"]);
+  assert.notEqual(prepare(3, 1).generate.seed, prepare(3).generate.seed);
+  assert.notEqual(prepare(3, 1).prompt, prepare(3).prompt);
+  refs.get("江水").locked = true;
+  assert.deepEqual(prepare(3, 1).generate.images, ["refRiverObject"]);
+});
 
 test("local trim counts only frames left after automatic repairs", () => {
   const keep = [[0.5, 2], [2.25, 4], [5, 6]];

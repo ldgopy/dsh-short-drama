@@ -55,7 +55,7 @@ export function fork(parent: string, original: Series, change: NonNullable<Prefl
     if (edits.people && !edits.outfits && scene.outfits)
       scene.outfits = scene.outfits.filter((o) => scene.people.includes(o.who));
   }
-  const script = { ...original.script, episodes: [story], retakes: change.retakes ?? 0 };
+  const script = { ...original.script, episodes: [story], retakes: trims.size === change.shots.length ? 0 : change.retakes ?? 1 };
   validate(script);
   const requested = change.shots.map((v) => v.shot).sort((a, b) => a - b);
   const reshoots = requested.filter((n) => !trims.has(n));

@@ -38,7 +38,10 @@ const server = createServer(async (req, res) => {
     }
     return res.end(JSON.stringify({ id: found[1], status: "completed", progress: 100 }));
   }
-  res.end(readFileSync(join(root, body[found[2] - 1].target.duration_seconds + ".mp4")));
+  const take = body[found[2] - 1];
+  const fixture = take.prompt.includes("流动的星云") ?
+    (take.prompt.includes("完全没有人声") ? "moving.mp4" : "silent.mp4") : take.target.duration_seconds + ".mp4";
+  res.end(readFileSync(join(root, fixture)));
 });
 const instance = "drama0000000000000000";
 const video = { instance, model: "MiniMax-H3" };
@@ -67,7 +70,7 @@ try {
   const names = ["甲", "乙"];
   const cast = names.map((name) => ({ name, look: "短发", voice: "平静" }));
   const shot = (people, visual) => ({ people, visual, seconds: 4 });
-  const plan = (cast, shots, casting, extra = []) => call("dramaPlan", { title: "试镜", style: "写实", casting, cast,
+  const plan = (cast, shots, casting, extra = []) => call("dramaPlan", { title: "试镜", style: "写实", casting, cast, retakes: 0,
     episodes: [{ title: "测试", number: 1, shots }, ...extra] });
   const audit = ({ planId }, opts = {}) => call("dramaPreflight", { planId, ...opts });
   const run = async (plan, opts = {}) => {
@@ -159,7 +162,7 @@ try {
   await run(auto, firstOnly);
   assert.equal(body.length, 8);
   console.log("PASS auto, playback order, anchor and restart");
-  const revision = { episode: 1, shots: [{ shot: 3, lines: [{ who: "乙", text: "只要九块九" }] }] };
+  const revision = { episode: 1, retakes: 0, shots: [{ shot: 3, lines: [{ who: "乙", text: "只要九块九" }] }] };
   const cascade = await audit(auto, { revision: { ...revision, cascade: true } });
   assert.equal(cascade.maxVideoRequests, 2);
   const patch = await audit(auto, { revision });
@@ -236,6 +239,34 @@ try {
   assert.equal(body.length, 11);
   assert.equal((await status(strict)).episodes[0].completed, 2);
   console.log("PASS opt-in review, then resume without duplicating a finished shot");
+  for (const [file, audio] of [["silent", "anullsrc"], ["moving", "sine=frequency=500"]]) {
+    execFileSync(ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=24",
+      "-f", "lavfi", "-i", audio, "-t", "4", "-c:v", "libx264", "-c:a", "aac", join(root, file + ".mp4")],
+      { windowsHide: true });
+  }
+  const quality = await call("dramaPlan", { title: "自动补拍", style: "写实", cast: [],
+    episodes: [{ title: "测试", number: 1, shots: [shot([], "流动的星云"), shot([], "冻结的湖水")] }] });
+  const approvedQC = await audit(quality);
+  assert.equal(approvedQC.maxVideoRequests, 4);
+  await call("dramaProduce", approvedQC.produceArgs);
+  const qc = (await status(quality)).episodes[0];
+  assert.equal(body.length, 15);
+  assert.equal(qc.videoRequests.queued, 4);
+  const [fixed, failed] = qc.shotReviews;
+  assert.equal(fixed.attempts.length, 2);
+  assert(fixed.attempts[0].problems.some((p) => p.includes("环境声")));
+  assert.equal(fixed.attempts[1].selected, true);
+  assert.equal(fixed.jobId, fixed.attempts[1].jobId);
+  assert.equal(fixed.priority, false);
+  assert.equal(failed.attempts.length, 2);
+  assert.deepEqual(qc.unresolvedShots, [2]);
+  assert.match(readFileSync(qc.reviewPage, "utf8"), /补拍与选片记录/);
+  assert.deepEqual(JSON.parse(readFileSync(qc.report)).speechCheck.issues, []);
+  const fresh = await audit(quality, { revision: { episode: 1, shots: [{ shot: 2 }] } });
+  assert.equal(fresh.maxVideoRequests, 2);
+  await run(quality);
+  assert.equal(body.length, 15);
+  console.log("PASS default retakes, silent-track recovery, exhausted budget and idempotent replay");
 } catch (err) {
   console.error(err);
   throw err;

@@ -50,13 +50,10 @@ function matchRequest(shot: Episode["shots"][number], number: number, index: num
 }
 
 export function prepareShot(id: string, series: Series, story: Story, index: number, attempt: number, refs: Library, anchor?: string) {
-  const { request: shot, legacyPrompt } = makeShot(series.script, story, index, attempt, refs, anchor);
+  const { request: shot } = makeShot(series.script, story, index, attempt, refs, anchor);
   if (series.revision) {
     shot.generate!.seed = parseInt(hash(["remake", id, story.number, index, attempt]).slice(0, 7), 16);
-  } else if (!matchRequest(shot, story.number, index, attempt) && shot.prompt !== legacyPrompt) {
-    const prior = { ...shot, prompt: legacyPrompt };
-    if (matchRequest(prior, story.number, index, attempt)) shot.prompt = legacyPrompt;
-  }
+  } else matchRequest(shot, story.number, index, attempt);
   return shot;
 }
 

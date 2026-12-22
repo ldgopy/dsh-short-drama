@@ -30,7 +30,7 @@ export function run(
   cwd = data,
   timeout = 120000,
   onOutput?: (line: string) => void,
-  onLog?: (tail: string) => void,
+  onLog?: (chunk: string) => void,
 ) {
   return new Promise<Buffer>((done, fail) => {
     const proc = spawn(command, args, { cwd, timeout, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -40,13 +40,13 @@ export function run(
       if (onOutput) onOutput(chunk.toString());
       else chunks.push(chunk);
     });
-    proc.stderr.on("data", (chunk) => {
+    proc.stderr.setEncoding("utf8").on("data", (chunk) => {
+      onLog?.(chunk);
       error = (error + chunk).slice(-3000);
     });
     proc.on("error", fail);
     proc.on("close", (code, signal) => {
       if (code !== 0) return fail(Error(command + " 执行失败 " + (signal ?? code) + " " + error));
-      onLog?.(error);
       done(Buffer.concat(chunks));
     });
   });
@@ -56,7 +56,7 @@ export function ffmpeg(
   cwd = data,
   timeout?: number,
   onOutput?: (line: string) => void,
-  onLog?: (tail: string) => void,
+  onLog?: (chunk: string) => void,
 ) {
   return run(
     ffmpegPath,

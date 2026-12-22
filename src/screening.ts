@@ -109,6 +109,8 @@ export function writeScreening(view: Screening, story: Story) {
     const stamp = s.at == null ? `分镜 ${s.seconds} 秒` :
       `<time data-at="${s.at}">粗剪 ${time(s.at)}</time> · 入剪 ${s.cutSeconds} 秒`;
     const tag = s.priority ? "hot" : "";
+    const history = s.attempts?.map((a, n) =>
+      `<p>${n ? "补拍 " + n : "首拍"} · 任务 ${a.jobId}${a.selected ? " · 已选用" : ""}<br>${escape(a.problems.join("，") || "未发现异常")}</p>`);
     return `<article class="${tag}" id="shot${s.shot}">
       <div class="line"><h3>${title}<em class="${tag}">${s.state}</em>${s.change ? `<small>${s.change}</small>` : ""}</h3><small>${stamp}</small></div>
       <div class="body"><figure>${s.video ? player(s.video, title + " 原片") : `<div class="empty">${s.state}</div>`}
@@ -116,6 +118,7 @@ export function writeScreening(view: Screening, story: Story) {
       <div>${s.problems.length ? `<div class="notes">${s.problems.map(escape).join("<br>")}</div>` : ""}
       ${edits.length ? `<div class="fix">${video ? "已剪修" : "合成时处理"} · ${edits.map(escape).join("，")}</div>` : ""}
       ${sceneText(story.shots[i])}
+      ${history?.length ? `<details><summary>补拍与选片记录</summary>${history.join("")}</details>` : ""}
       ${listen?.length ? `<details><summary>复听位置 · ${listen.length} 处</summary><small>以下为语音识别结果，以原声为准</small>${listen.join("")}</details>` : ""}
       </div></div></article>`;
   });
@@ -131,7 +134,7 @@ export function writeScreening(view: Screening, story: Story) {
 <span>一般复核 ${waiting}</span><span>已剪修 ${fixed}</span>${previousVideo ? `<a href="${url(previousVideo)}">对照 V${version - 1} ↗</a>` : ""}</nav>
 <section class="hero${film ? "" : " solo"}">${film}<aside id="focus">
 <h2 class="risk">${priority.length ? "可能需要重拍 · " + priority.length + " 镜" : "暂无重点复核镜头"}</h2>
-<p class="dim">${priority.length ? "先核对画面和原声。识别文字有误时，原声可能仍然正确。" : "质检结果随选片更新。"}
+<p class="dim">${video && priority.length ? "本版仍有未解决的质检问题，请先核对标记镜头的原声和画面。" : "质检结果随选片更新。"}
 ${view.retakes ? `本计划每镜最多自动补拍 ${view.retakes} 次。` : "不会自动付费重拍。"}</p>
 ${top ? `<div class="list">${top}</div>` : ""}<div class="hint">${hint}</div>
 ${external ? "<p>部分视频较大，请用系统浏览器打开此页，或从对话中的视频链接播放。</p>" : ""}

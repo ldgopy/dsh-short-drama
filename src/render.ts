@@ -325,6 +325,17 @@ export async function render(
     const report = await verify(temp, segments, duration);
     if (speechCheck.issues.length) progress("复核成片中的可疑语音");
     const checked = await recheckSpeech(temp, plan, speechCheck);
+    // 以实际混音和入剪画面交集计时。片头的计划静音不属于任何镜头。
+    for (const [i, s] of segments.entries()) {
+      if (s.at == null || !s.frames || !timeline[i].volume) continue;
+      for (const [a, b] of report.silence) {
+        const at = Math.max(a, s.at), until = Math.min(b, s.at + s.frames / 24);
+        if (until - at < 1.5) continue;
+        const from = s.sourceFrame / 24 + at - s.at;
+        checked.issues.push({ index: i + 1, shot: s.shot, at: +at.toFixed(3), duration: until - at,
+          sourceStart: from, sourceEnd: from + until - at, text: "", reason: "粗剪连续静音 " + (until - at).toFixed(2) + " 秒" });
+      }
+    }
     renameSync(temp, dest);
     const produced = statSync(dest);
     writeAtomic(

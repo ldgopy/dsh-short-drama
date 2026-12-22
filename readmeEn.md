@@ -86,7 +86,7 @@ Without `confirmation` the tool only previews. Approval covers specific episodes
 }
 ```
 
-Shot numbers start at 1 in playback order. `lines` replaces all dialogue in that shot. You can also change `visual` or `seconds`, or specify only the number for a fresh take. Reshoots default to zero automatic retakes, so this example adds **at most one request**. `continuity` flags chained shots. `review` flags shared cast and objects across episodes for human review. Only `cascade: true` expands the reshoot to the continuity chain.
+Shot numbers start at 1 in playback order. `lines` replaces all dialogue in that shot. You can also change `visual` or `seconds`, or specify only the number for a fresh take. A new reshoot includes an allowance for one automatic retake, so this example adds **at most two requests**. Set `retakes: 0` to generate only once. `continuity` flags chained shots. `review` flags shared cast and objects across episodes for human review. Only `cascade: true` expands the reshoot to the continuity chain.
 
 Preview creates a local child plan for the episode. Its export reuses the other selected takes and edit ranges, preserving the original video. Repeat the request to reuse the same revision or use the completed child ID to make a further version. Compare `episodes[].takes` in `dramaStatus` to verify shot and job IDs.
 
@@ -161,12 +161,12 @@ After reviewing the sheet and reference policy, confirm the whole batch.
 
 Up to two independent first takes can run at once. Shots that need earlier references wait for them. Playback order stays the same. Set `H3_CONCURRENCY` from 1 to 4 before starting Harness, using 1 for services that accept only one job. Speed depends on provider capacity. Submitted jobs can complete after cancellation and are reused on resume.
 
-New plans default to one take per shot and local repairs before review. Automatic retakes require an explicit allowance. Existing plans retain their saved limits. **Check `maxVideoRequests` before starting production.**
+New plans allow up to one automatic retake per shot. The first approved budget covers this allowance. The plugin requests another take only if local repairs cannot resolve a quality issue. Existing plans retain their saved limits. Local trims require no video requests. **Check `maxVideoRequests` before starting production.**
 
 | Request | Retakes per shot | Maximum requests for 10 shots |
 | --- | ---: | ---: |
-| “Use the defaults and show me the rough cut.” | 0 | 10 |
-| “Allow one automatic retake per shot.” | 1 | 20 |
+| “Disable automatic retakes.” | 0 | 10 |
+| “Use the defaults and show me the rough cut.” | 1 | 20 |
 | “Allow up to two retakes per shot.” | 2 | 30 |
 
 These limits assume no reuse. After production, `videoRequests.queued` counts newly queued generation requests, while `videoRequests.reused` counts reused tasks or clips. Providers may charge by duration or other factors. Check the provider's bill for actual costs.
@@ -188,7 +188,8 @@ flowchart TD
 ```
 
 - **Reuse footage.** Resuming the same plan keeps completed shots. Edits to the title, retake budget, or other episodes can still reuse footage when the service, model, episode, shot position, take number, and generation parameters match. Changes to dialogue, duration, images, or voices may require a new take and affect later shots.
-- **Repair locally.** The editor can mute isolated extra speech and trim frozen edges or brief flash frames without dialogue. If a stray introduction runs into the first scripted line, it checks the opening words, character timestamps, and an audible pause before separating them. Muting also silences ambient sound.
+- **Repair locally.** The editor can trim isolated unwanted speech and its accompanying footage at either end. Short mutes must stay clear of dialogue and total at most 0.65 seconds and 10% of the retained shot. Frozen edges and isolated flashes can be trimmed outside speech. The editor levels solo narration before mixing the episode. An audio scan checks the rendered shots for long silences and excludes the title card.
+- **Retake and compare.** Checks cover missing or quiet audio, long silence, missing lines, likely mixed voices, bursts of visual changes and abrupt returns to a reference background. Retakes change the seed, clarify audio and visual directions and reduce interference from automatic background references. The review page shows `attempts` and the selected take. Check `unresolvedShots` if all candidates still have issues. Speech recognition and frame sampling can miss overlapping voices, pronunciation errors and mismatches with the intended scene.
 - **Flag uncertain readings.** Light mode checks Mandarin pronunciation across an entire line. Close readings can be flagged for listening without a retake. High quality keeps the stricter checks. Changed numbers or negatives, missing lines, mixed speech, pronunciation errors, long frame gaps, and strong signs of face or voice drift may trigger a retake.
 - **Avoid duplicate captions.** When several frames establish a subtitle position, OCR checks that area again for missed text. Captions matching the script and timing stay in place. New captions can move to avoid other text. Uncertain frames remain in the review report.
 

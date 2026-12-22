@@ -20,7 +20,7 @@ type Row = {
   episode?: number; shot?: number; reason: string; seconds: number; visual: string;
   maxVideoRequests: number; jobId?: number; pending?: string[];
   references?: { type: string; label: string; file: string }[];
-  requests?: { attempt: number; seed: number; prompt: string; cached: boolean }[];
+  requests?: { attempt: number; seed: number; prompt: string; cached: boolean; referenceLabels: string[] }[];
 };
 
 function describe(shot: Shot, refs: Library) {
@@ -75,7 +75,8 @@ export async function checklist(series: Series, input: Request) {
         if (row.episode && row.shot)
           slots.set([row.episode, row.shot, offset + i].join("/"), { request, seconds: row.seconds, seed: p.seed });
       }
-      return { attempt: offset + i + 1, seed: p.seed, prompt: p.prompt, cached: reuse };
+      return { attempt: offset + i + 1, seed: p.seed, prompt: p.prompt, cached: reuse,
+        referenceLabels: describe(s, refs).map((r) => r.label) };
     });
     rows.push({ ...row, references: shots.length ? describe(shots[0], refs) : [], requests,
       maxVideoRequests: requests.filter((r) => !r.cached).length });
@@ -152,9 +153,9 @@ export async function checklist(series: Series, input: Request) {
     planId: scope.planId, videoProvider: script.videoProvider, videoModel: model, backend: script.backend,
     stage: filming ? "produce" : "casting", maxVideoRequests, maxVideoSeconds, submitted: false,
     episodes, revision: series.revision, confirmation, produceArgs: { ...scope, confirmation },
-    referencePolicy,
+    referencePolicy, retakes: filming ? script.retakes : 0,
     note: "上限只计本轮新增视频生成，不代表金额。命中缓存不新增。" + policy + (filming ?
-      (script.retakes ? "本计划允许每镜最多自动补拍 " + script.retakes + " 次。" : "本轮不自动补拍，剪修后先交付粗剪与逐镜质检。") : ""),
+      (script.retakes ? "上限包含每镜最多 " + script.retakes + " 次自动补拍。能安全剪修的先剪修，无声、混读、漏词或画面异常时才补拍并重新质检选片。" : "本轮不自动补拍，剪修后先交付粗剪与逐镜质检。") : ""),
   } };
 }
 
@@ -220,6 +221,7 @@ function sheet(title: string, rows: PreviewRow[], report: Awaited<ReturnType<typ
       <div class="refs">${figures?.join("") || (row.requests?.length ? "无图片或音色上传" : "")}</div>
       <aside>${escape(row.pending?.join(" · ") ?? "")}</aside>
       ${row.requests?.map((r) => `<details><summary>${r.cached ? "复用" : "生成"} · 第 ${r.attempt} 次 · 种子 ${r.seed}</summary>
+        <small>本次参考 · ${escape(r.referenceLabels.join("、") || "无")}</small>
         <pre>${escape(r.prompt)}</pre></details>`).join("")}</section>`;
   });
   writeAtomic(file, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -267,7 +269,7 @@ export async function preview(input: Preflight) {
       [...rows.filter((r) => r.reason !== "保留"), ...rows.filter((r) => r.reason === "保留")];
     const shots = listing.slice(0, 20).map(({ requests, scene, ...r }) => ({
       ...r, ...scene, videoLink: r.video && fileLink(`第 ${r.episode} 集第 ${r.shot} 镜原片`, r.video),
-      attempts: requests?.map(({ attempt, cached, seed }) => ({ attempt, cached, seed })),
+      attempts: requests?.map(({ attempt, cached, seed, referenceLabels }) => ({ attempt, cached, seed, referenceLabels })),
     }));
     const reviews = checked.report.episodes.map(({ number }) => {
       const story = series.script.episodes.find((s) => s.number === number)!;
