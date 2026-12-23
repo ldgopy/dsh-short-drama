@@ -108,7 +108,7 @@ export function layout(plan: Episode, media: Map<string, Media>, fixes?: Map<str
     segments.push({ shot: clip.shot, at, frames, sourceFrame: startFrame });
     cursor = cursor === null || frames === null ? null : cursor + frames;
   }
-  if (subtitles.length > 3000 || effects.length > 200) throw Error("整集最多 3000 条字幕和 200 个音效");
+  if (subtitles.length > 3000 || effects.length > 1000) throw Error("整集最多 3000 条字幕和 1000 个音效");
   const duration = cursor === null ? null : cursor / 24;
   if (duration !== null) {
     if (subtitles.some((s) => s.start >= duration || s.end > duration + 0.03)) throw Error("字幕超出时间线");

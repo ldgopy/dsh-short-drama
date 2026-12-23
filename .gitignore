@@ -38,6 +38,7 @@ output/
 models/
 fonts/
 qwenEnv/
+lipEnv/
 # 单独复制出来的制作计划和报告可能包含剧本、音色引用及本机路径
 plan.json
 review.json

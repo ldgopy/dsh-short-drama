@@ -11,6 +11,7 @@ import { clips, unique, type Episode, type SubmitOptions } from "./spec.ts";
 import { readReviews } from "./dialogue.ts";
 import { captions } from "./render.ts";
 import { layout, metadata } from "./timeline.ts";
+import { stamp,times } from "./times.ts";
 
 export type Task = {
   remoteState: string | null;
@@ -105,6 +106,7 @@ export function status(id: number, detail = false) {
     error: row.error,
     detail: row.detail,
     created: row.created,
+    timing: times(id,plan.mode==="review"?tasks[0]?.key:undefined),
     exportInfo: summary,
     video: existsSync(video) ? video : undefined,
     report: existsSync(report) ? report : undefined,
@@ -163,13 +165,14 @@ export async function enqueue(plan: Episode, options: SubmitOptions = {}) {
   const media = await metadata(plan, files);
   const timing = layout(plan, media);
   for (const audio of new Set(timing.effects.map((e) => e.audio))) if (audio) asset(audio, "audio");
+  for (const bed of [plan.music,plan.ambience]) if(bed) asset(bed.audio,"audio");
   captions({ ...plan, subtitles: timing.subtitles }, timing.titleAt);
   const keys = entries.map((e) => e.key);
   const changedCut = plan.timeline?.some(
     (c, i) => c.start !== timing.timeline[i].start || (c.end != null && c.end !== timing.timeline[i].end),
   );
   // 新规则重新评估旧素材。视频缓存键保持不变，已有成片不覆盖。
-  const signature = hash(plan.mode === "review" ? [plan, keys, "review2"] : changedCut ? [plan, keys, "edit2"] : [plan, keys]);
+  const signature = hash(plan.mode === "review" ? [plan, keys, "review3"] : changedCut ? [plan, keys, "edit2"] : [plan, keys]);
   const pending = entries.filter((e) => e.action === "generate");
   const newRequests = new Set(pending.map((e) => e.key)).size;
   if (options.reuseOnly && newRequests)
@@ -187,7 +190,7 @@ export async function enqueue(plan: Episode, options: SubmitOptions = {}) {
           s.remoteId ?? null,
           local ? 100 : 0,
         );
-        if (action === "generate" && inserted.changes) queued++;
+        if (action === "generate" && inserted.changes) {queued++;stamp(key,"queued");}
       }
       if (action === "download" && !existsSync(file))
         db.prepare("update shots set state='downloading',due=0 where key=? and state='ready'").run(key);

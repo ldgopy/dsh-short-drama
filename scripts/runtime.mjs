@@ -32,3 +32,4 @@ for (const [platform, library] of Object.entries({
 }
 writeFileSync(join(destination, "package.json"), JSON.stringify({ name: "onnxruntime-node", version, license, type: "commonjs", main: "dist/index.js" }) + "\n");
 copyFileSync(join(root, "src", "qwenSpeech.py"), join(root, "lib", "qwenSpeech.py"));
+copyFileSync(join(root, "src", "lipTrack.py"), join(root, "lib", "lipTrack.py"));

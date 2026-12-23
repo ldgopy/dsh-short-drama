@@ -11,6 +11,7 @@ import { concurrency } from "./shoot.ts";
 import { render } from "./render.ts";
 import { closeVisionModels } from "./visionModels.ts";
 import type { Span } from "./spec.ts";
+import { stamp } from "./times.ts";
 
 // ACT: 独占独立 SQLite 文件的写锁，进程退出时自动释放。每台电脑只跑一条本地合成流水线。
 const lock = new DatabaseSync(join(data, "worker.sqlite"));
@@ -31,6 +32,7 @@ async function advance(task: Task) {
     db.prepare("update shots set state='submitting' where key=?").run(task.key);
     try {
       const id = await submit(JSON.parse(task.spec));
+      stamp(task.key,"submitted");
       db.prepare("update shots set state='polling',remote=?,remoteState='submitted',checkedAt=? where key=?").run(
         id,
         Date.now(),
@@ -44,6 +46,7 @@ async function advance(task: Task) {
   try {
     if (task.state === "downloading") {
       await download(task.remote!, task.file);
+      stamp(task.key,"downloaded");
       db.prepare(
         "update shots set state='ready',progress=100,remoteState='completed',error=null,attempts=0,due=0 where key=?",
       ).run(task.key);
@@ -60,6 +63,8 @@ async function advance(task: Task) {
       return;
     }
     const ready = result.status === "completed";
+    if (ready) stamp(task.key,"completed");
+    else if (["running","processing","in_progress"].includes(result.status)) stamp(task.key,"running");
     db.prepare(
       "update shots set state=?,progress=?,due=?,attempts=0,error=null,remoteState=?,checkedAt=? where key=?",
     ).run(
@@ -121,16 +126,20 @@ async function finish(id: number, job: ReturnType<typeof getJob>, complete: bool
   writeAtomic(join(dir, "plan.json"), JSON.stringify(plan, null, 2));
   if (plan.mode === "review" || plan.mode === "repair") {
     mark(id, "processing", null, "分析声音和画面");
+    stamp(id,"reviewStart");
     const reports = await review(id, job);
     if (!complete) {
       mark(id, "waiting");
       return;
     }
+    stamp(id,"reviewEnd");
     for (const report of reports) fixes.set(report.id, report.autoMute);
   }
   if (plan.mode === "export" || plan.mode === "repair") {
     mark(id, "processing", null, "合成 MP4");
+    stamp(id,"exportStart");
     await render(plan, files, dir, fixes, (detail) => mark(id, "processing", null, detail));
+    stamp(id,"exportEnd");
   }
   mark(id, "done");
 }

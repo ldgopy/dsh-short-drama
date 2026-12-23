@@ -12,18 +12,33 @@ const actor = z.strictObject({
   name: role,
   look: text(220).describe("固定五官、发型等身份特征。需要换装时把服装单列到 outfits"),
   voice: text(120),
+  speechVoice: text(100).optional().describe("指定本地配音引擎已安装的音色名。省略按角色固定选择"),
   actorId: z.string().regex(/^[lc][a-f0-9]{24}_[1-9]\d?$/).optional().describe("从同一服务的演员库选用，可换角色名，纯音色演员仅限画外音。不能与 source 同填"),
   source: localFile.optional().describe("用户指定的单人 JPG、PNG、WebP 或单人 MP4 绝对路径，仅提取人像"),
   outfits: z.array(z.strictObject({
     name: role, look: text(160), image: localFile.optional().describe("可选的服装参考图绝对路径，优先使用单独的服装照片"),
   })).min(1).max(20).optional().describe("第一套为默认服装，换装时用镜头 outfits 指定"),
 });
-const lines = z.array(z.strictObject({ who: role, text: text(80) })).max(8);
+const lines = z.array(z.strictObject({
+  who: role, text: text(80), emotion: text(60).optional().describe("本句表演，如忍泪、低声质问，不放进台词"),
+  pause: z.number().min(0).max(3).optional().describe("本句之后的停顿秒数"),
+})).max(8);
+const audioFile = text(1024).describe("仅用用户指定的本机 WAV 或 MP3 绝对路径");
+const bed = z.strictObject({ file: audioFile, volume: z.number().min(0).max(1).optional() });
+const soundFields = {
+  audioMode: z.enum(["auto","native","drive","narration"]).optional()
+    .describe("默认 auto。native 原生表演，drive 要求预配对白，narration 为独立画外配音"),
+  dialogueAudio: audioFile.optional().describe("本镜完整干净录音，按台词顺序含停顿，不能超过镜头时长。画内对白会随拍摄上传给 H3"),
+  composition: localFile.optional().describe("指定本机多人同框构图图，人物顺序从左到右"),
+  strictTiming: z.boolean().optional().describe("必须复现对白时间时开启，明显漂移自动补拍"),
+  effects: z.array(bed.extend({ at: z.number().min(0).max(15) })).max(8).optional().describe("本机动作音效，按本镜原始秒数定位"),
+};
 const shot = z.strictObject({
+  ...soundFields,
   visual: text(700).describe("单个连续镜头的景别、场景、动作和结束姿势。不要写对白、引用标签或字幕"),
   seconds: z.int().min(4).max(15).describe("单镜时长，4 至 15 秒的整数"),
   followPrevious: z.boolean().optional().describe("本集内同一场景连续动作填 true，自动引用上镜末段画面。第一镜和转场省略"),
-  people: names.describe("画面内的人，按出场顺序填写。可先多人同框，后续安排独立的单人近景"),
+  people: names.describe("画面内的人，双人同框按画面从左到右填写，固定站位。可先多人同框，后续安排独立的单人近景"),
   portrait: z.boolean().optional().describe("仅 people 恰有一人、未接上镜的独立正面近景可标 true。多人、空镜、接戏、背影或遮脸填 false"),
   outfits: z.array(z.strictObject({ who: role, name: role })).max(6).optional().describe("该镜角色穿的服装，限该角色已声明的服装名"),
   objects: names.describe("沿用的场景或道具名。首次请给无人的独立空镜或特写"),
@@ -38,7 +53,10 @@ export const plan = z.strictObject({
   objects: z.array(z.strictObject({ name: role, look: text(160),
     image: localFile.optional().describe("可指定用户授权的本机场景或道具图，跨镜共享，拍前展示"),
   })).max(60).default([]),
-  episodes: z.array(z.strictObject({ number, title: text(50), shots: z.array(shot).min(1).max(100) })).min(1).max(30),
+  episodes: z.array(z.strictObject({ number, title: text(50), shots: z.array(shot).min(1).max(100),
+    music: bed.optional().describe("整集配乐，本地循环并在人声时降低音量"),
+    ambience: bed.optional().describe("整集连续环境底声，仅本地混音"),
+  })).min(1).max(30),
   backend: z.enum(["local", "cloud"]).default("local").describe("仅用户指定云端时使用 cloud"),
   quality: z.enum(["light", "high"]).optional().describe("新建和续拍计划默认使用轻量模式 light。用户未指定时省略此项。仅当用户明确要求高质量模式时填 high，需预先安装增强模型"),
   videoProvider,
@@ -67,6 +85,7 @@ export const preflight = scope.extend({
   revision: z.strictObject({
     episode: number,
     shots: z.array(z.strictObject({
+      ...soundFields,
       shot: z.int().min(1).max(100).describe("播放顺序中的镜号，从 1 开始。只给镜号时用原剧本重拍"),
       visual: shot.shape.visual.optional(), seconds: shot.shape.seconds.optional(),
       people: z.array(role).max(6).optional().describe("修改出镜人物时填本镜全部角色名，沿用已声明的演员。改为空镜用 []，保留的台词转为画外音"),
@@ -95,6 +114,7 @@ export const status = z.strictObject({
   library: z.boolean().optional().describe("列出本地已定妆演员及 actorId。可同时传计划号限定到该计划所在服务"),
 });
 export const setup = z.strictObject({
+  lips: z.boolean().optional().describe("安装可选的独立 Python 逐帧口型检测环境"),
   quality: z.enum(["light", "high"]).default("light").describe("默认 light。仅限用户明确要求安装高质量资源和 Python 依赖时使用 high"),
 });
 export const actions = { dramaPlan: plan, dramaRehearse: rehearse, dramaPreflight: preflight, dramaProduce: produce, dramaStatus: status, dramaSetup: setup };
@@ -107,9 +127,9 @@ export type Request = z.infer<typeof produce>;
 export type Action = keyof typeof actions;
 export const descriptions: Record<Action, string> = {
   dramaRehearse: "开拍前离线试演。传 planId 或独立 script，生成本地分镜页，含逐句试读、超时提示和配乐。原样展示 pageLink，勿加 file://。试读请用系统浏览器打开 page，说明估时与实读区别。无需视频额度。",
-  dramaPreflight: "拍摄、定妆、重拍或恢复前先预检。原样展示 sheetLink 和逐镜摘要，勿加 file://。说明预算与参考复用范围，首次明确同意后将 produceArgs 原样交给 dramaProduce。默认连续拍完，不拆分预检。收到自然语言改镜要求，用用户指定版本或最近完成的 planId 查询 dramaStatus 的 shotReviews，按播放镜号把修改转换为 revision。只改指定镜，保留未改台词和画面，勿重建整剧。若用户已明确要求纯本地裁剪且无新增请求，可直接用子计划 produceArgs 合成。重拍先说明要生成的镜号及上限并取得同意。本工具不会提交视频。",
-  dramaSetup: "仅当用户要求提前下载、修复资源或安装高质量模式时调用。后台校验并续传本地质检模型与字体，不访问视频服务。轻量资源约 326 MiB，首次制作会自动准备。high 需要 Python，联网安装独立环境并下载共约 3.84 GiB 资源。返回后台任务，请等任务完成。",
-  dramaPlan: "在聊天中按用户要求确定剧情后，你负责把定稿转换为连贯的竖屏分镜并保存，不请求视频。默认使用轻量模式，无需询问用户。仅当用户明确要求本次使用高质量模式时才选 high，续拍也不沿用上次的模式。自动使用 Harness 中的本地 H3，若返回多个候选，请用户选定后再用 videoProvider 和 videoModel 重试。不要让用户写 JSON。可一次规划多集。每镜4至15秒，场景和服饰连贯，台词短。保持节奏和对白完整，同机位连续动作尽量一镜拍完，避免为参考图或音色单独付费生成。按播放顺序填分镜，用 portrait 标出适合先拍的独立单人正面近景。默认 auto 无额外定妆费。默认 retakes=1，质检未通过且无法安全剪修时在清单内自动补拍。诗词朗诵保持原文和顺序，一镜一句、一位画外讲述者，按自然语速分配时长，风格只写画面。避免无意的长空镜、把同一背景图用于所有镜头、在一镜写多个切换动作。用户要修改已导出的镜头时改用 dramaPreflight 的 revision。独立试镜需明确要求 studio，单列预算。已有演员用 actorId，导入只使用用户给定的文件。改稿保留未改镜头的原文和顺序，以便复用。拍摄前用 dramaPreflight 一次预检用户选定的范围，给出预览、参考复用说明和上限并等待用户确认。",
+  dramaPreflight: "拍摄、定妆、重拍或恢复前先预检。原样展示 sheetLink 和逐镜摘要，勿加 file://。说明预算与参考复用范围，首次明确同意后将 produceArgs 原样交给 dramaProduce。默认连续拍完，不拆分预检。收到自然语言改镜要求，用用户指定版本或最近完成的 planId 查询 dramaStatus 的 shotReviews，按播放镜号把修改转换为 revision。只改指定镜，保留未改台词和画面，勿重建整剧。独立旁白换词、换录音以及动作音效修改可沿用画面。若用户已明确要求本地修改且无新增请求，可直接用子计划 produceArgs 合成。重拍先说明要生成的镜号及上限并取得同意。本工具不会提交视频。",
+  dramaSetup: "仅当用户要求提前下载、修复资源、安装高质量模式或逐帧口型检测时调用。lips=true 会联网安装独立 Python 环境，启用本地逐帧嘴唇和眉眼检测。后台校验并续传本地质检模型与字体，不访问视频服务。轻量资源约 326 MiB，首次制作会自动准备。high 需要 Python，联网安装独立环境并下载共约 3.84 GiB 资源。返回后台任务，请等任务完成。",
+  dramaPlan: "在聊天中按用户要求确定剧情后，你负责把定稿转换为连贯的竖屏分镜并保存，不请求视频。默认使用轻量模式，无需询问用户。仅当用户明确要求本次使用高质量模式时才选 high，续拍也不沿用上次的模式。自动使用 Harness 中的本地 H3，若返回多个候选，请用户选定后再用 videoProvider 和 videoModel 重试。不要让用户写 JSON。可一次规划多集。每镜4至15秒，场景和服饰连贯，台词短。保持节奏和对白完整，同机位连续动作尽量一镜拍完，避免为参考图或音色单独付费生成。按播放顺序填分镜，用 portrait 标出适合先拍的独立单人正面近景。默认 auto 无额外定妆费。默认 retakes=1，质检未通过且无法安全剪修时在清单内自动补拍。诗词朗诵保持原文和顺序，一镜一句、一位画外讲述者，按自然语速分配时长，风格只写画面。声音默认自动选择。画外音角色不列入 people。普通对白用短句，双人同框固定左右站位和视线，在 visual 写明听者反应，尽量安排一人一句，三人以上优先拆成正反打。强情绪写在 lines.emotion，停顿用 pause。用户有完整对白录音时用 dialogueAudio，需要卡点才设 strictTiming。用户提供的同框图用 composition。配乐、环境底声和动作音效分别用 music、ambience 和 effects，仅使用用户指定的本机文件。避免无意的长空镜、把同一背景图用于所有镜头、在一镜写多个切换动作。用户要修改已导出的镜头时改用 dramaPreflight 的 revision。独立试镜需明确要求 studio，单列预算。已有演员用 actorId，导入只使用用户给定的文件。改稿保留未改镜头的原文和顺序，以便复用。拍摄前用 dramaPreflight 一次预检用户选定的范围，给出预览、参考复用说明和上限并等待用户确认。",
   dramaProduce: "按已同意的清单传入 produceArgs，缺确认码仅预检。首次确认后连续拍完选中分镜，插件会自动质检、剪修、按已确认上限补拍并择优合成粗剪。启动后立即原样展示本次预检 reviews[].reviewLink 供逐镜查看，勿按镜轮询、重复询问或自行重拍。收到后台完成通知后查本次 planId 的 dramaStatus，展示粗剪、逐镜链接和重点镜头。仅在明确待确认时说明原因并等待用户。仅定妆或只确认时用 stage=casting。失败或中断后重新预检再恢复。勿直接修改制作库。",
-  dramaStatus: "空参数自检，不读密钥或请求视频。library=true 查演员。传 planId 查进度或版本。制作中展示 reviewLink 和新就绪镜头的 videoLink，不重复提交。导出后先原样给出每集 cutLink 和 reviewLink，勿加 file://，列出 priorityShots 对应的镜号、粗剪秒数 at 和原因，简述 appliedEdits 和补拍选片记录 attempts。若有 unresolvedShots，明确是仍有问题的粗剪，列出对应原因，不可称质检通过。识别结果仅供复听，不断言错读。若页面打不开按镜展示 shotReviews 的 videoLink。接受自然语言改镜，基于当前 planId 和 shotReviews 的原稿用 dramaPreflight.revision 局部修改，合成后展示新版和 previousCutLink。定妆待确认展示 casting.galleryLink 和 items，预算外或选择逐次审核才暂停重新预检。pendingJobs 为并行任务，videoRequests 为新增与复用数，以服务计费为准。未完成勿宣称完成。",
+  dramaStatus: "空参数自检，不读密钥或请求视频。library=true 查演员。传 planId 查进度或版本。制作中展示 reviewLink 和新就绪镜头的 videoLink，不重复提交。导出后先原样给出每集 cutLink 和 reviewLink，勿加 file://，列出 priorityShots 对应的镜号、粗剪秒数 at 和原因，简述 appliedEdits 和补拍选片记录 attempts。若有 unresolvedShots，明确是仍有问题的粗剪，列出对应原因，不可称质检通过。需要解释质量或耗时时，结合 sound、performance、timing 和 recordingLink。录音与原声偏移不等于声画失步，口型与表情为检测线索。识别结果仅供复听，不断言错读。若页面打不开按镜展示 shotReviews 的 videoLink。接受自然语言改镜，基于当前 planId 和 shotReviews 的原稿用 dramaPreflight.revision 局部修改，合成后展示新版和 previousCutLink。定妆待确认展示 casting.galleryLink 和 items，预算外或选择逐次审核才暂停重新预检。pendingJobs 为并行任务，videoRequests 为新增与复用数，以服务计费为准。未完成勿宣称完成。",
 };

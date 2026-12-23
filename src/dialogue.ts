@@ -17,7 +17,7 @@ export type Segment = {
   similarities?: Record<string, number>;
 };
 export type Vision = Awaited<ReturnType<typeof analyzeFrames>>;
-export function framePath(file: string, shot: Shot, version = 4) {
+export function framePath(file: string, shot: Shot, version = 5) {
   return join(
     data,
     "reviews",
@@ -30,7 +30,8 @@ function cached<T>(path: string, file: string): T | undefined {
   if (stat && stat.mtimeMs >= statSync(file).mtimeMs) return JSON.parse(readFileSync(path, "utf8"));
 }
 export function cachedVision(file: string, shot: Shot, reviewing = false) {
-  return cached<Vision>(framePath(file, shot), file) ?? (reviewing ? undefined : cached<Vision>(framePath(file, shot, 3), file));
+  return cached<Vision>(framePath(file, shot), file) ?? (reviewing ? undefined :
+    cached<Vision>(framePath(file,shot,4),file) ?? cached<Vision>(framePath(file, shot, 3), file));
 }
 export function transcriptPath(file: string, shot: Shot) {
   return join(data, "reviews", "asr" + hash([file, shot.quality, shot.speakers, shot.dialogue, "wordsCampPlus2"]) + ".json");
@@ -145,7 +146,7 @@ export function compare(shot: Shot, segments: Segment[]) {
   const spoken = script.replace(/[她它]/g, "他");
   const short = expected.map(normalize).filter((line) => line.length && line.length <= 2);
   const unmatched: string[] = [];
-  const directions = normalize(shot.prompt.replace(/[“"][^”"]+[”"]/g, ""));
+  const directions = normalize(shot.prompt.replace(/<d>[\s\S]*?<\/d>|[“"][^”"]+[”"]/g, ""));
   const transcript = normalize(segments.map((s) => s.text).join(""));
   const autoMute: Span[] = [];
   let cursor = 0,
@@ -403,7 +404,7 @@ export function reviewCuts(
   for (const [i, c] of timing.timeline.entries()) {
     const id = c.audioShot ?? c.shot;
     const { frames, at } = timing.segments[i];
-    if (!c.volume || media.get(id)?.audio === false) continue;
+    if (!c.volume || media.get(id)?.audio === false || c.effects?.some(e=>e.kind==="narration")) continue;
     if (!reports.has(id)) {
       const file = files.get(id);
       const shot = plan.shots.find((s) => s.id === id)!;
@@ -436,6 +437,29 @@ export function reviewCuts(
     }
   }
   return { issues, unchecked: [...unchecked] };
+}
+
+// Check the spoken lines in the final mix, including score and room sound.
+// A dubbing problem calls for a local audio edit, not a new picture.
+export async function checkNarration(file:string,timing:ReturnType<typeof layout>,check:ReturnType<typeof reviewCuts>){
+  const lines=timing.timeline.flatMap((c,i)=>{
+    const {at,sourceFrame}=timing.segments[i];
+    if(at==null)return [];
+    return (c.speechWindows??[]).flatMap(w=>w.text && w.end-w.start>=.35 && /[\u3400-\u9fff]/.test(w.text)?
+      [{index:i+1,shot:c.shot,sourceStart:sourceFrame/24+w.start,sourceEnd:sourceFrame/24+w.end,
+        at:+(at+w.start).toFixed(3),duration:+(w.end-w.start).toFixed(3),text:w.text}]:[]);
+  });
+  for(let pos=0;pos<lines.length;pos+=50){
+    const group=lines.slice(pos,pos+50);
+    const ranges=group.map(l=>[l.at,l.duration]);
+    const raw=await run(process.execPath,[join(import.meta.dirname,"speech.js"),"cuts",file,JSON.stringify(ranges)],root,300000);
+    const heard:string[]=JSON.parse(raw.toString());
+    for(const [i,line] of group.entries()){
+      const a=normalize(line.text),b=normalize(heard[i]??"");
+      if(a && (!b || (!sameReading(a,b) && !closeReading(a,b))))
+        check.issues.push({...line,reason:b?"旁白与原文未对齐，复听混音，识别为「"+heard[i].slice(0,100)+"」":"旁白未识别到人声，请复听混音"});
+    }
+  }
 }
 
 // 只对可疑时间段复听实际混音。保留原始判断，识别为空、短词或近似匹配都不能消除提示。

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  home, modelDir, fontDir, qwenEnv, qwenPython, qwenEntry, resourcePath, selectedResources, verified, type Resource, type Quality,
+  home, modelDir, fontDir, lipEnv, lipPython, lipEntry, qwenEnv, qwenPython, qwenEntry, resourcePath, selectedResources, verified, type Resource, type Quality,
 } from "./resources.ts";
 
 async function download(urls: string[], start: number, end: number, size: number) {
@@ -67,7 +67,7 @@ async function install(item: Resource) {
   renameSync(part, target);
 }
 
-// Only dramaSetup({quality:"high"}) may provision a Python environment. A production
+// Only an explicit dramaSetup request may provision a Python environment. A production
 // job can download verified resources but must never run pip with video credentials.
 function checkPython(install: boolean) {
   const marker = join(qwenEnv, "ready");
@@ -86,7 +86,7 @@ function checkPython(install: boolean) {
 
 // Hold the same SQLite lock for background preparation and the first render. Model
 // files are shared across plans, providers and plugin upgrades outside node_modules.
-export async function prepareResources(quality: Quality = "light", { installPython = false } = {}) {
+export async function prepareResources(quality: Quality = "light", { installPython = false, lips=false } = {}) {
   mkdirSync(modelDir, { recursive: true });
   mkdirSync(fontDir, { recursive: true });
   const lock = new DatabaseSync(join(home, "setup.sqlite"));
@@ -98,6 +98,15 @@ export async function prepareResources(quality: Quality = "light", { installPyth
       throw error;
     }
     if (quality === "high") checkPython(installPython);
+    if (lips) {
+      const options:ExecFileSyncOptions={windowsHide:true,stdio:["ignore","ignore","inherit"],env:{...process.env,DRAMA_VIDEO_TOKEN:""}};
+      if (!existsSync(lipPython)) execFileSync(process.env.DRAMA_PYTHON || (process.platform==="win32"?"python":"python3"),
+        ["-m","venv",lipEnv],options);
+      execFileSync(lipPython,["-m","pip","install","--disable-pip-version-check","--only-binary=:all:",
+        "mediapipe==0.10.21","numpy==1.26.4","opencv-contrib-python==4.11.0.86","jax==0.4.38","jaxlib==0.4.38"],options);
+      execFileSync(lipPython,["-I",lipEntry,"--check"],options);
+      writeFileSync(join(lipEnv,"ready"),"0.10.21\n");
+    }
     const queue = selectedResources(quality);
     console.error("校验本地质检资源", quality);
     const results = await Promise.allSettled(Array.from({ length: 4 }, async () => {

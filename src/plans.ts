@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { hash } from "./content.ts";
 import { data, db } from "./storage.ts";
 import { plan, type Script, type Scene } from "./contract.ts";
-import { portraitScene, shootOrder, validate, type Reference } from "./story.ts";
+import { portraitScene, shootOrder, splitTurns, validate, type Reference } from "./story.ts";
+import { prepareSound, type Soundtrack } from "./soundtrack.ts";
 import type { Take } from "./edit.ts";
 import { importAsset } from "./imports.ts";
 import { asset } from "./media.ts";
@@ -39,6 +40,7 @@ export type Progress = {
 };
 type RevisionText = Pick<Scene, "visual" | "seconds" | "lines">;
 export type Series = {
+  sound?: Record<number,Soundtrack>;
   script: Script;
   revision?: { changes: { shot: number; before: RevisionText; after: RevisionText; trimStart?: number; trimEnd?: number }[];
     parent: string; episode: number; requested: number[]; remake: number[]; retained: number[];
@@ -58,6 +60,15 @@ export function readPlan(id: string): Series {
   // 旧记录未注明预算时不可套用新建计划的补拍上限。
   series.script.retakes ??= 0;
   series.script = plan.parse(series.script);
+  // A voice selected during casting before the first take supersedes a system fallback.
+  if (series.sound && !Object.keys(series.episodes).length) {
+    const voices=new Map(series.refs);
+    for (const e of series.script.episodes) e.shots.forEach((scene,i)=>{
+      const track=series.sound?.[e.number]?.shots[i];
+      if (track?.mode==="drive" && !scene.dialogueAudio && !scene.strictTiming && (!scene.audioMode || scene.audioMode==="auto")
+        && scene.lines.every(l=>voices.get(l.who)?.voice && !series.script.cast.find(c=>c.name===l.who)?.speechVoice)) series.sound![e.number].shots[i]={mode:"native",composition:track.composition,effects:track.effects};
+    });
+  }
   return series;
 }
 export function writePlan(id: string, series: Series) {
@@ -72,7 +83,7 @@ export function playback(p: Progress) {
 
 export async function save(script: Script) {
   script.episodes.sort((a, b) => a.number - b.number);
-  const notes = validate(script);
+  const notes = [...validate(script,true),...splitTurns(script),...validate(script)];
   const prior = script.continueFrom ? readPlan(script.continueFrom) : undefined;
   script.quality ??= "light";
   const library = new Map(prior?.refs.filter(([name]) =>
@@ -108,9 +119,15 @@ export async function save(script: Script) {
   for (const prop of script.objects) if (prop.image)
     library.set(prop.name, { picture: (await importAsset(prop.image, true)).id, locked: true });
   const refs = [...library];
+  const sound:Record<number,Soundtrack> = {};
+  for (const e of script.episodes) {
+    const pack = sound[e.number] = await prepareSound(script,e,library);
+    pack.shots.forEach((s,i)=>{ if(s.note) notes.push("第"+e.number+"集第"+(i+1)+"镜 "+s.note); });
+  }
+  const frozen = Object.values(sound).some(p=>p.music||p.ambience||p.shots.some(t=>t.speech||t.composition||t.effects?.length));
   const planId = (script.backend === "cloud" ? "c" : "l") +
-    hash([script, refs, process.env.DRAMA_INSTANCE, ...casting]).slice(0, 24);
-  const series: Series = { script, refs, casting, episodes: {}, phase: "已规划" };
+    hash([script, refs, process.env.DRAMA_INSTANCE, ...(frozen?[sound]:[]), ...casting]).slice(0, 24);
+  const series: Series = { script, refs, casting, sound, episodes: {}, phase: "已规划" };
   const studio = casting.filter((c) => c.studio).map((c) => c.who);
   const expected = new Map(library);
   for (const c of casting) if (c.studio || c.source) expected.set(c.who, { picture: "planned" });

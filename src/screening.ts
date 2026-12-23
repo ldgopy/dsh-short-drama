@@ -58,7 +58,7 @@ footer{margin:24px 0;color:#546c69;font-size:13px}
 // 内嵌预览会去掉脚本，列表、时间和所有播放器均为静态 HTML。系统浏览器额外支持定位和刷新。
 const script = `
 const cut=document.querySelector("#cut");
-document.addEventListener("play",e=>{for(const v of document.querySelectorAll("video"))if(v!==e.target)v.pause()},true);
+document.addEventListener("play",e=>{for(const v of document.querySelectorAll("video,audio"))if(v!==e.target)v.pause()},true);
 if(cut)for(const t of document.querySelectorAll("time[data-at]")){
  const b=document.createElement("button");b.textContent=t.textContent+" ↗";
  b.onclick=()=>{cut.currentTime=Number(t.dataset.at);cut.scrollIntoView({block:"center"});cut.play().catch(()=>{})};t.replaceWith(b);
@@ -102,6 +102,26 @@ export function writeScreening(view: Screening, story: Story) {
   const top = priority.map((s) => `<a href="#shot${s.shot}"><b>第 ${pad(s.shot)} 镜</b>
     <time>${s.at == null ? "原片" : time(s.at)}</time><span>${escape(s.problems[0] ?? "检查画面和原声")}</span></a>`).join("");
   const cards = shots.map((s, i) => {
+    const perf=s.performance, timing=s.timing;
+    const metrics=[
+      perf?.timing && ("可靠匹配 "+perf.timing.matches.length+" / "+perf.timing.windows+" 个录音片段"+
+        (perf.timing.matches.length>1?"，典型分段偏移上限约 "+perf.timing.drift+" 秒":"")),
+      perf?.method && ((perf.method==="landmarks"?"逐帧口型":"嘴部抽帧")+" · 跟踪 "+perf.tracked+" / "+perf.frames+" 帧"),
+        perf?.expression && ("强情绪参考 · 眉眼变化 "+perf.expression.brow+" · 嘴部变化 "+perf.expression.mouth+" · 声音动态 "+perf.expression.dynamicsDb+" dB"),
+      ...perf?.turns.map(t=>t.start.toFixed(2)+"–"+t.end.toFixed(2)+" 秒 · "+t.who+" · 口部变化（自左至右） "+t.motion.join(" / ")+
+        (t.offset==null?"":" · 声音相对录音 "+(t.offset>0?"+":"")+t.offset+" 秒"))??[],
+      timing?.queueSeconds!=null && "排队约 "+timing.queueSeconds+" 秒",
+      timing?.generationSeconds!=null && "生成约 "+timing.generationSeconds+" 秒",
+      timing?.reviewSeconds!=null && "质检 "+timing.reviewSeconds+" 秒",
+    ].filter((m):m is string=>typeof m==="string");
+    let audio="";
+    if(s.recording && existsSync(s.recording)){
+      const size=statSync(s.recording).size;
+      let link=url(s.recording);
+      if(size<available){available-=size;link="data:audio/wav;base64,"+readFileSync(s.recording,"base64");}
+      else external=true;
+      audio=`<audio style="width:100%" preload="none" controls src="${link}"></audio>`;
+    }
     const title = "第 " + pad(s.shot) + " 镜";
     const edits = video ? s.appliedEdits : s.plannedEdits;
     const listen = view.listenAt?.filter((note) => note.shot === s.shot).map((note) =>
@@ -118,6 +138,8 @@ export function writeScreening(view: Screening, story: Story) {
       <div>${s.problems.length ? `<div class="notes">${s.problems.map(escape).join("<br>")}</div>` : ""}
       ${edits.length ? `<div class="fix">${video ? "已剪修" : "合成时处理"} · ${edits.map(escape).join("，")}</div>` : ""}
       ${sceneText(story.shots[i])}
+      <small>${escape(s.sound)}</small>
+      ${metrics.length || audio ? `<details><summary>声音与口型 · 检测详情</summary>${audio}${metrics.map(m=>"<p>"+escape(m)+"</p>").join("")}<small>口部变化用于辅助复核，无法证明逐字同步。原片未混入本地旁白。</small></details>`:""}
       ${history?.length ? `<details><summary>补拍与选片记录</summary>${history.join("")}</details>` : ""}
       ${listen?.length ? `<details><summary>复听位置 · ${listen.length} 处</summary><small>以下为语音识别结果，以原声为准</small>${listen.join("")}</details>` : ""}
       </div></div></article>`;

@@ -15,11 +15,11 @@ async function run() {
   const planId = action === "dramaStatus" ? status.parse(input).planId : undefined;
   if (action === "dramaStatus" && !planId) return (await import("./diagnostics.ts")).diagnose();
   if (action === "dramaSetup") {
-    const { quality } = setup.parse(input);
+    const { quality, lips } = setup.parse(input);
     requireMedia();
     requireNative();
-    await (await import("./setup.ts")).prepareResources(quality, { installPython: quality === "high" });
-    return { quality, localReady: true, submitted: false };
+    await (await import("./setup.ts")).prepareResources(quality, { installPython: quality === "high", lips });
+    return { quality, lipsReady: lips, localReady: true, submitted: false };
   }
   if (action === "dramaRehearse" && !video) {
     process.env.DRAMA_INSTANCE = "";
