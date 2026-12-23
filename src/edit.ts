@@ -3,7 +3,9 @@ import { scanSource } from "./inspect.ts";
 import { draftEpisode } from "./draft.ts";
 import { getJob } from "./jobs.ts";
 import { hash } from "./content.ts";
-import { extract } from "./media.ts";
+import { asset, extract } from "./media.ts";
+import type { Sound,Soundtrack } from "./soundtrack.ts";
+import { emotionalReplay,inspectPerformance,type Performance } from "./performance.ts";
 import { captionPolicy, closeReading, compare, normalize, readReviews, sameReading, type Report } from "./dialogue.ts";
 import { sceneReplay, soundCheck } from "./quality.ts";
 import { episode, type Span } from "./spec.ts";
@@ -11,6 +13,9 @@ import type { Scene, Script, Story } from "./contract.ts";
 import { narrator, portraitScene, silentScene, wardrobe, type Library, type Reference } from "./story.ts";
 
 export type Take = {
+  qualitySeconds?:number;
+  performance?:Performance;
+  groupFrame?: string;
   jobId: number;
   voiceChecks?: { speaker: string; at: number; score?: number; mismatch: boolean }[];
   cost: number;
@@ -54,16 +59,26 @@ function possibleMisread(s: Report["speech"][number]) {
 }
 
 export async function evaluate(jobId: number, scene: Scene, refs: Library, needsPortrait = true,
-  quality: Script["quality"] = "light"): Promise<Take> {
+  quality: Script["quality"] = "light",track?:Sound): Promise<Take> {
+  const started=Date.now();
   const { report, file, shot } = source(jobId);
-  const info = await scanSource(file);
   // 复用缓存原片时也用当前规则对齐，和粗剪采用相同的逐段判断。
   const dialogue = compare(shot, report.speech);
-  return assess(jobId, scene, refs, { ...report, ...dialogue, flags: report.flags }, info, needsPortrait, quality);
+  const checked = { ...report,...dialogue,flags:report.flags };
+  const [info,performance] = await Promise.all([scanSource(file),inspectPerformance(file,scene,checked,track)]);
+  const take=assess(jobId,scene,refs,checked,info,needsPortrait,quality,track,performance);
+  if (scene.people.length===2 && !track?.composition && !/换人|外观可能变化|角色相似度低/.test(take.problems.join(""))) {
+    const frame=report.frames.findLast(f=>f.faceCount===2 && !f.text.length &&
+      take.keep.some(([a,b])=>f.at>=a && f.at<b));
+    if(frame) take.groupFrame=(await extract(file,"ref"+hash([file,frame.at]).slice(0,16)+"Group","image",frame.at)).name;
+  }
+  take.qualitySeconds=(Date.now()-started)/1000;
+  return take;
 }
 
 export function assess(jobId: number, scene: Scene, refs: Library, report: Report,
-  info: Awaited<ReturnType<typeof scanSource>>, needsPortrait = true, quality: Script["quality"] = "light"): Take {
+  info: Awaited<ReturnType<typeof scanSource>>, needsPortrait = true, quality: Script["quality"] = "light",
+  track?:Sound,performance?:Performance): Take {
   const { motion, duration, audio } = info;
   const problems: string[] = [], edits: string[] = [];
   let cost = 0;
@@ -73,17 +88,22 @@ export function assess(jobId: number, scene: Scene, refs: Library, report: Repor
     cost += weight;
     retake ||= required;
   }
-  const sound = soundCheck(scene, report, info);
+  const separate=track?.mode==="narration" && !!track.speech;
+  const sound = separate ? {issues:[] as string[],level:0,mute:[] as Span[],start:0,end:duration} :
+    soundCheck(scene, report, info,track?.mode==="drive");
   for (const problem of sound.issues) issue(problem, 75);
   if (sound.start > 0) edits.push("剪去开头多读和对应画面 " + sound.start.toFixed(2) + " 秒");
   if (sound.end < duration) edits.push("剪去结尾多读和对应画面 " + (duration - sound.end).toFixed(2) + " 秒");
   let soundRisk = sound.level;
-  const listenOnly = quality === "light" && audio && report.unmatched.length > 0 &&
+  const preserved=emotionalReplay(scene,report,performance?.timing);
+  const listenOnly = preserved || quality === "light" && audio && report.unmatched.length > 0 &&
     !report.speech.some((s) => s.mixed || s.suspected) &&
     closeReading(scene.lines.map((l) => l.text).join(""), report.speech.map((s) => s.text).join(""));
   if (report.unmatched.length) issue("未对齐台词 " + report.unmatched.join("、"), 40 + report.unmatched.join("").length, !listenOnly);
   if (report.unmatched.length && !listenOnly) soundRisk = Math.max(soundRisk, 1);
-  const unclear = report.speech.filter((s) => !silentScene(scene) && !s.caption && !s.extra && !report.autoMute.some(([a]) => a === s.start));
+  const unclear = report.speech.filter((s) => !separate && !silentScene(scene) && !s.caption && !s.extra && !report.autoMute.some(([a]) => a === s.start));
+  if (preserved && report.unmatched.length) issue("录音与原声大部分吻合，疑似识别偏差，待复听",0);
+  for(const entry of performance?.issues??[]) issue(entry.reason,entry.weight,entry.retry);
   if (unclear.length) issue("有待听辨的语音", unclear.some((s) => normalize(s.text).length > 1) && !listenOnly ? 18 : 0);
   const misread = report.speech.filter(possibleMisread);
   if (misread.length) {
@@ -111,7 +131,9 @@ export function assess(jobId: number, scene: Scene, refs: Library, report: Repor
   if (replay != null) issue("人物镜头疑似突切到场景参考图 " + replay + "秒", 45);
   const { embedded, crop, conflict, conflictFrames } = captionPolicy(report.frames, report.speech, info);
   if (embedded.size) edits.push("保留匹配的原字幕，跳过重复压字");
-  if (conflict && !crop)
+  if (!crop && report.frames.filter(f=>f.text.some(t=>/乱码|外文/.test(t.reason)&&t.confidence>=.65)).length>=2)
+    issue("画面持续出现疑似乱码字幕",36);
+  else if (conflict && !crop)
     issue("疑似字幕冲突，保留构图待复核", 14 + Math.round(6 * conflictFrames / report.frames.length));
   const drift = report.speech.filter((s) => s.voiceMismatch);
   for (const s of drift) {
@@ -122,7 +144,8 @@ export function assess(jobId: number, scene: Scene, refs: Library, report: Repor
     edits.push("按24帧重整异常时间戳");
     if (motion.events.some((e) => e.kind === "gap" && (e.duration ?? 0) > 0.16)) issue("原片存在长时间丢帧", 25);
   }
-  const clean = (a: number, b: number) => !report.speech.some((s) => s.end + 0.12 > a && s.start - 0.12 < b);
+  const clean = (a: number, b: number) => !report.speech.some((s) => s.end + 0.12 > a && s.start - 0.12 < b) &&
+    !(separate && track?.cues?.some(s=>s.end+0.12>a && s.start-0.12<b));
   let start = sound.start, end = sound.end;
   for (const e of motion.events) {
     if (e.kind !== "still" || !e.duration || e.duration < 0.8) continue;
@@ -160,10 +183,14 @@ export function assess(jobId: number, scene: Scene, refs: Library, report: Repor
     issue("过长静帧", 15);
   }
   keep.push([start, end]);
-  const voiceChecks = report.speech.flatMap((s) => s.speaker && refs.get(s.speaker)?.voice
+  const voiceChecks = report.speech.flatMap((s) => s.speaker && (refs.get(s.speaker)?.voice || track?.samples?.some(v=>v.who===s.speaker))
     ? [{ speaker: s.speaker, at: s.start, score: s.voiceScore, mismatch: s.voiceMismatch }] : []);
   let volume = 1;
-  if (silentScene(scene)) {
+  if(separate) {
+    volume=audio && !report.speech.length ? .15 : 0;
+    edits.push(volume?"独立旁白，降低现场声":"独立旁白，移除原片声音防止混读");
+    if(track?.cues?.some(c=>c.end>end+.04 || c.start<keep[0][0]-.04))issue("画面长度不足，旁白可能被截断",60);
+  } else if (silentScene(scene)) {
     volume = 0;
     edits.push("按分镜要求保留无声画面");
   } else if (narrator(scene) && sound.level < 3 && info.loudnessLufs != null && info.truePeakDbfs != null) {
@@ -174,7 +201,7 @@ export function assess(jobId: number, scene: Scene, refs: Library, report: Repor
       edits.push("统一旁白响度 " + gain.toFixed(1) + " dB");
     }
   }
-  return { jobId, problems, edits, cost, keep, voiceChecks, retake, mute: sound.mute, soundRisk, volume };
+  return { jobId, problems, edits, cost, keep, voiceChecks, retake, mute: sound.mute, soundRisk, volume, performance };
 }
 
 type Segment = { shot: string; at: number; sourceFrame: number; frames: number };
@@ -198,7 +225,9 @@ export function speechNotes(takes: Take[], segments: Segment[]) {
   });
 }
 
-export async function previousFrame(take: Take) {
+export async function previousFrame(take: Take,previous?:Scene,current?:Scene) {
+  if(take.groupFrame && current?.people.length===2 && !current.composition &&
+    current.people.every((name,i)=>name===previous?.people[i]))return take.groupFrame;
   const { report, file } = source(take.jobId);
   const [start, end] = take.keep.at(-1)!;
   const frame = report.frames.findLast((f) => f.at >= start && f.at < end && !f.text.length);
@@ -242,7 +271,7 @@ export async function selectPortraits(file: string, report: Pick<Report, "frames
 }
 
 export async function capture(scene: Scene, take: Take, refs: Library, script: Script) {
-  const { report, file } = source(take.jobId);
+  const { report, file, shot } = source(take.jobId);
   const id = (at: number, duration?: number) => "ref" + hash([file, at, duration]).slice(0, 16);
   const who = scene.people[0];
   if (portraitScene(scene)) {
@@ -263,7 +292,7 @@ export async function capture(scene: Scene, take: Take, refs: Library, script: S
       refs.set(scene.objects[0], { picture: image.name });
     }
   }
-  if (take.soundRisk) return;
+  if (take.soundRisk || !shot.dialogue?.length) return;
   const speakers = new Set(scene.lines.map((line) => line.who));
   for (const name of speakers) {
     const ref = refs.get(name);
@@ -289,7 +318,30 @@ export async function capture(scene: Scene, take: Take, refs: Library, script: S
   }
 }
 
-export async function assemble(name: string, script: Script, story: Story, takes: Take[]) {
+export function localMix(track:Sound|undefined,start:number,end:number) {
+  const effects = (track?.effects??[]).flatMap(e=>{
+    const a=Math.max(start,e.at), b=Math.min(end,e.at+asset(e.audio,"audio").duration);
+    return b-a>=1/24 ? [{kind:"foley" as const, audio:e.audio, volume:e.volume, at:a-start, duration:b-a, sourceStart:a-e.at}] : [];
+  });
+  if (!track?.speech || track.mode!=="narration") return {effects};
+  const speechWindows=(track.cues??[]).flatMap(c=>{
+    const a=Math.max(start,c.start), b=Math.min(end,c.end);
+    if(b<=a)return [];
+    return [{start:a-start,end:b-start,text:a===c.start && b===c.end && c.text.length<=500?c.text:undefined}];
+  });
+  const subtitles=(track.cues??[]).flatMap(c=>{
+    const text=c.text.match(/.{1,14}/gu)??[];
+    return text.flatMap((t,i)=>{
+      const step=(c.end-c.start)/text.length;
+      const a=Math.max(start,c.start+i*step), b=Math.min(end,c.start+(i+1)*step);
+      return b-a>=0.04 ? [{text:t,start:a-start,end:b-start}] : [];
+    });
+  });
+  return { effects:[...effects,{kind:"narration" as const,audio:track.speech,sourceStart:start,at:0,duration:end-start,volume:1}],
+    subtitleTime:"clip" as const,subtitles,mute:[],speechWindows };
+}
+
+export async function assemble(name: string, script: Script, story: Story, takes: Take[], mix?:Soundtrack) {
   const approvedMute = new Map<number, Span[]>();
   for (const take of takes) if (take.mute) approvedMute.set(take.jobId, take.mute);
   const input = await draftEpisode({
@@ -304,11 +356,14 @@ export async function assemble(name: string, script: Script, story: Story, takes
     const muted = clip.mute?.filter(([x, y]) => take.keep.some(([a, b]) => a < y && b > x));
     if (muted?.length) take.edits.push("静音独立多读段 " + muted.length + " 处");
     take.edits = [...new Set(take.edits)];
-    return take.keep.map(([start, end]) => ({ ...clip, start, end, volume: take.volume, subtitleTime: "source" }));
+    const actual=mix?.shots[index]?.mode==="drive"?source(take.jobId).report.speech:undefined;
+    return take.keep.map(([start, end]) => ({ ...clip, start, end, volume: take.volume, subtitleTime: "source",
+      speechWindows:actual?.filter(s=>s.caption && s.start<end && s.end>start).map(s=>({start:Math.max(0,s.start-start),end:Math.min(s.end,end)-start})),
+      ...localMix(mix?.shots[index],Math.round(start*24)/24,Math.round(end*24)/24) }));
   });
-  const after = takes.length > 1 ? takes[0].keep.length : 0;
+  const after = takes.length > 1 && !mix?.shots.some(s=>s?.mode==="narration") && !story.shots[1]?.followPrevious ? takes[0].keep.length : 0;
   const plan = episode.parse({
-    name, shots: input.submission.shots, timeline, targetLufs: -16,
+    name, shots: input.submission.shots, timeline, targetLufs: -16, music:mix?.music, ambience:mix?.ambience,
     title: { after, duration: 2, text: script.title, chapter: "第" + story.number + "集  " + story.title },
   });
   return plan;

@@ -1,3 +1,4 @@
+import { closeLips } from "./performance.ts";
 import { checklist } from "./preflight.ts";
 import { selectStories } from "./revision.ts";
 import { concurrency, independentShots, orderFor } from "./shoot.ts";
@@ -55,7 +56,7 @@ async function makeEpisode(id: string, series: Series, story: Story, { prepare, 
   async function fillQueue() {
     let free = limit - 1 - Object.keys(p.pendingJobs ?? {}).length;
     if (free <= 0) return;
-    for (const i of independentShots(story, order, p.takes.length, refs)) {
+    for (const i of independentShots(story, order, p.takes.length, refs,series.sound?.[story.number])) {
       if (p.pendingJobs?.[i + 1]) continue;
       const jobId = await submit(i, 0);
       if (!jobId) continue;
@@ -67,7 +68,7 @@ async function makeEpisode(id: string, series: Series, story: Story, { prepare, 
   while (p.takes.length < story.shots.length) {
     const index = order[p.takes.length];
     const scene = story.shots[index];
-    const anchor = scene.followPrevious ? await previousFrame(p.takes[order.indexOf(index - 1)]) : undefined;
+    const anchor = scene.followPrevious ? await previousFrame(p.takes[order.indexOf(index - 1)],story.shots[index-1],scene) : undefined;
     const needsPortrait = scene.people.length === 1 && series.script.episodes.some((e) =>
       e.shots.some((s, i) => (e.number > story.number || (e.number === story.number && order.indexOf(i) > p.takes.length)) &&
         s.people.includes(scene.people[0])));
@@ -93,7 +94,7 @@ async function makeEpisode(id: string, series: Series, story: Story, { prepare, 
         lastStates = states;
       });
       refresh();
-      const reviewed = await evaluate(p.current, scene, refs, needsPortrait, series.script.quality);
+      const reviewed = await evaluate(p.current, scene, refs, needsPortrait, series.script.quality,series.sound?.[story.number]?.shots[index]);
       if (reviewed.problems.length) console.error(series.phase + " " + reviewed.problems.join("，"));
       p.attempts.push(reviewed);
       delete p.current;
@@ -114,7 +115,7 @@ async function makeEpisode(id: string, series: Series, story: Story, { prepare, 
   }
   series.phase = prefix + " 字幕、混音与合成";
   const takes = playback(p).map((entry) => entry.take);
-  p.exportJob ??= (await enqueue(await assemble(name, series.script, story, takes), { reuseOnly: true })).jobId;
+  p.exportJob ??= (await enqueue(await assemble(name, series.script, story, takes,series.sound?.[story.number]), { reuseOnly: true })).jobId;
   writePlan(id, series);
   refresh();
   const result = await wait(p.exportJob, series.phase);
@@ -197,6 +198,7 @@ export async function start(input: Request) {
     };
   } finally {
     guard.close();
+    closeLips();
     await closeVisionModels();
   }
 }

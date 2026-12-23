@@ -40,7 +40,7 @@ const server = createServer(async (req, res) => {
   }
   const take = body[found[2] - 1];
   const fixture = take.prompt.includes("流动的星云") ?
-    (take.prompt.includes("完全没有人声") ? "moving.mp4" : "silent.mp4") : take.target.duration_seconds + ".mp4";
+    (take.prompt.includes("完全没有人声") ? "moving.mp4" : "silent.mp4") : (take.target.duration_seconds ?? 4) + ".mp4";
   res.end(readFileSync(join(root, fixture)));
 });
 const instance = "drama0000000000000000";

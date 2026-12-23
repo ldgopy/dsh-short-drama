@@ -8,6 +8,9 @@ import { playback, type Series } from "./plans.ts";
 import { fileLink } from "./preview.ts";
 import { writeScreening } from "./screening.ts";
 import { db, output } from "./storage.ts";
+import { soundLabel } from "./soundtrack.ts";
+import { times } from "./times.ts";
+import { asset } from "./media.ts";
 
 type Issue = { shot: string; at: number; reason: string };
 type ExportInfo = {
@@ -77,16 +80,23 @@ export function screening(id: string, series: Series, story: Story, active: bool
     const attempts = take?.attempts ?? prior?.map((a) => ({ jobId: a.jobId, problems: a.problems, selected: false }));
     const jobId = take?.jobId ?? current ?? p?.pendingJobs?.[shot];
     const task = jobId ? findTask(jobId, name) : undefined;
+    const track=series.sound?.[story.number]?.shots[i];
+    const timing=jobId?times(jobId,task?.key):undefined;
+    if(timing && take?.qualitySeconds) timing.reviewSeconds=+((timing.reviewSeconds??0)+take.qualitySeconds).toFixed(2);
+    let recording:string|undefined;
+    if(track?.speech)try {recording=asset(track.speech,"audio").file;}catch{ /* allow review of archived cuts */ }
     const raw = task?.state === "ready" && existsSync(task.file) ? task.file : undefined;
     const segments = info?.segments?.filter((s) => s.shot === name);
     const warnings = alerts.filter((a) => a.shot === name);
     const problems = [...take?.problems ?? [], ...warnings.map((a) => `粗剪 ${a.at} 秒 · ${a.reason}`)];
     const priority = !!take && (mayNeedRetake(take, scene, series.script.quality !== "high") ||
-      warnings.some((w) => /相似度低|混读|读出提示词|剧本外语音|连续静音/.test(w.reason)));
+      warnings.some((w) => /相似度低|混读|读出提示词|剧本外语音|连续静音|旁白未识别到|旁白与原文/.test(w.reason)));
     const edits = take?.edits?.filter((s) => !s.startsWith("比较")) ?? [];
     const state = current && prior?.length && active ? "自动补拍中" :
       shotState(take, priority, problems, edits, !!video, task?.state, !!raw, active);
     return {
+      timing, sound:soundLabel(track), performance:take?.performance,recording,
+      recordingLink:recording && fileLink("第 "+shot+" 镜录音",recording),
       shot, state, priority, problems, attempts, jobId, video: raw, videoLink: raw && fileLink(`第 ${story.number} 集第 ${shot} 镜原片`, raw),
       at: segments?.length ? +segments[0].at.toFixed(3) : undefined,
       cutSeconds: segments?.length ? +(segments.reduce((n, s) => n + s.frames, 0) / 24).toFixed(2) : undefined,

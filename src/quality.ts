@@ -45,7 +45,7 @@ export function speechEdits(report: DialogueReport, duration: number, follow = f
   return { start, end, mute, unsafe };
 }
 
-export function soundCheck(scene: Scene, report: DialogueReport, info: Scan) {
+export function soundCheck(scene: Scene, report: DialogueReport, info: Scan, recorded=false) {
   if (silentScene(scene)) return { start: 0, end: info.duration, mute: [] as Span[], issues: [] as string[], level: 0 };
   const { speech } = report;
   const fix = speechEdits(report, info.duration, scene.followPrevious);
@@ -68,7 +68,7 @@ export function soundCheck(scene: Scene, report: DialogueReport, info: Scan) {
   for (const [a, b] of info.silence) {
     const from = Math.max(a, fix.start), until = Math.min(b, fix.end);
     const covered = speech.some((s) => s.caption && Math.min(until, s.end) - Math.max(from, s.start) >= 0.65);
-    if (until - from >= 1.5 || covered) issue("原声连续静音 " + from.toFixed(2) + "–" + until.toFixed(2) + " 秒");
+    if ((!recorded && until - from >= 1.5) || covered) issue("原声连续静音 " + from.toFixed(2) + "–" + until.toFixed(2) + " 秒");
   }
   if (hasLines && !speech.some((s) => !s.extra && normalize(s.text)))
     issue("未识别到应有台词", 3);

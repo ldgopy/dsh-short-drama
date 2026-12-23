@@ -2,7 +2,7 @@ import { invoke, type Handle } from "./bridge.ts";
 import { z } from "zod";
 import { actions, descriptions, type Action } from "./contract.ts";
 import { hasVideoModel, listActors, resolveVideo, type VideoContext } from "./video.ts";
-import { validatePath } from "./content.ts";
+import { validatePath, validateAudio } from "./content.ts";
 
 export const name = "shortDrama";
 export const inject = ["tools", "jobs", "llm", "settings", "credentials", "fs"];
@@ -51,6 +51,15 @@ export function apply(ctx: Context) {
           validatePath(file, imageOnly);
           if ((await ctx.fs.lstat(file))?.type !== "file") throw Error("请选择 Harness 可读取的本机普通文件 " + file);
         };
+        const checkAudio = async (file: string) => {
+          validateAudio(file);
+          if ((await ctx.fs.lstat(file))?.type !== "file") throw Error("Harness 无法读取音频文件 " + file);
+        };
+        const checkScene = async (s: { composition?: string; dialogueAudio?: string; effects?: { file: string }[] }) => {
+          if (s.composition) await checkImage(s.composition);
+          if (s.dialogueAudio) await checkAudio(s.dialogueAudio);
+          for (const e of s.effects ?? []) await checkAudio(e.file);
+        };
         if (action === "dramaRehearse") {
           const input = actions.dramaRehearse.parse(args);
           for (const still of input.stills ?? []) await checkImage(still.image);
@@ -59,6 +68,7 @@ export function apply(ctx: Context) {
         }
         if (action === "dramaPreflight" || (action === "dramaProduce" && !actions.dramaProduce.parse(args).confirmation)) {
           const input = actions.dramaPreflight.parse(args);
+          for (const s of input.revision?.shots ?? []) await checkScene(s);
           const result = await invoke("dramaPreflight", input, await resolveVideo(ctx, "dramaPreflight", input), exec.signal);
           const report: { confirmation: string; reviews: { reviewLink?: string }[] } = JSON.parse(result);
           links.set(report.confirmation, report.reviews.flatMap((r) => r.reviewLink ? [r.reviewLink] : []));
@@ -79,6 +89,11 @@ export function apply(ctx: Context) {
         }
         if (action === "dramaPlan") {
           const input = actions.dramaPlan.parse(args);
+          for (const story of input.episodes) {
+            if (story.music) await checkAudio(story.music.file);
+            if (story.ambience) await checkAudio(story.ambience.file);
+            for (const s of story.shots) await checkScene(s);
+          }
           for (const prop of input.objects) if (prop.image) await checkImage(prop.image);
           for (const actor of input.cast) {
             if (actor.source) await checkImage(actor.source, false);

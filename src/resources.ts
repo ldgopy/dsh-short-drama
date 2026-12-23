@@ -10,6 +10,9 @@ export const fontDir = join(home, "fonts");
 export const qwenEnv = join(home, "qwenEnv");
 export const qwenPython = join(qwenEnv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 export const qwenEntry = join(import.meta.dirname, "qwenSpeech.py");
+export const lipEnv = join(home,"lipEnv");
+export const lipPython = join(lipEnv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+export const lipEntry = join(import.meta.dirname, "lipTrack.py");
 
 const speechModels = [
   {

@@ -195,6 +195,18 @@ flowchart TD
 
 For a documentary or single narrator, put only the spoken text in `lines`, describe the voice in `cast[].voice`, and keep visual directions concise. The plugin separates narration and visual instructions in the prompt. It prefers punctuation when splitting captions and adjusts line breaks and font size for long titles.
 
+## Dialogue, voice-over and room sound
+
+Version 0.6.0 adds per-shot audio routing, recording previews and local mixing. Check the recording and the reference list at preflight. The chosen H3 service receives on-camera dialogue audio and applicable voice and image references after approval. Voice-over tracks and local music, room sound and effects stay on the computer.
+
+- Put an off-screen narrator in `cast` and `lines`, leaving them out of `people`. Independent narration is mixed locally. When the original contains detected speech the editor removes that soundtrack. Captions follow the narration and the rendered Mandarin mix is transcribed again.
+- Use one line per speaker, optional `emotion` and a `pause` in seconds. For two people, list `people` from left to right, describe listener reactions and optionally provide a `composition` photo. Three or more visible speakers can be split into turns before budget approval. Continuous action, explicit two-shots, timed recordings and strict timing keep their blocking.
+- Set `audioMode` to `auto`, `drive`, `native` or `narration`. Give `dialogueAudio` as a complete, isolated local WAV or MP3 with pauses, within the shot duration. On-camera speech goes to H3 together with the transcript. The editor keeps the returned synchronized performance and avoids layering the input on top. Strong emotions default to native performance when no acting recording or custom synthesizer is available.
+- Windows can use installed Mandarin voices. Preview the delivery before shooting. Set `cast[].speechVoice` to an installed voice name. Automatic mode reports unavailable or indistinguishable voices at preflight. Synthesized lines can be sped up by up to 15% while preserving pitch unless strict timing is required. A trusted local executable specified by the host in `DRAMA_TTS` can supply voices. It reads a UTF-8 JSON array on stdin containing `role`, `gender`, `index`, `direction`, `text`, `output` and optional `voice` and `emotion`, writes one WAV per output path and prints the chosen voice names in order, one per line. Review this executable's data handling before enabling it.
+- Specify optional episode `music` and `ambience` as `{file, volume}`. Shot `effects` also take an `at` in seconds relative to the source. Use local absolute paths and levels from 0 to 1. Music ducks under the main track. Replacing independent narration or effects alone can reuse the picture with zero new H3 requests.
+
+By default, the plugin samples mouth motion. To enable frame-by-frame tracking, call `dramaSetup({"lips":true})` with a compatible Python installation and network access. This provisions an isolated MediaPipe environment. Check `lipsReady` with `dramaStatus({})`. The review page reports face coverage, speaker motion, waveform offsets and available timing data. Facial motion and audio dynamics are review cues. Waveform offsets measure changes to the recording and cannot establish phoneme-level lip sync. With `strictTiming=true`, offsets above 0.18 seconds or insufficient matching trigger retakes within the approved budget.
+
 ## Casting
 
 Ask Harness to plan in playback order. For example, open on two people arguing, give each a separate close-up, then cut back to both. With no retakes and independent close-ups, the default plan can shoot in the order `[2,3,1,4]` and export shots 1 through 4 in order.

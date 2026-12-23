@@ -5,7 +5,7 @@ import { db } from "./storage.ts";
 import { asset, ffmpeg, writeAtomic } from "./media.ts";
 import type { Episode, Span } from "./spec.ts";
 import { layout, metadata } from "./timeline.ts";
-import { recheckSpeech, reviewCuts, reviewVisuals } from "./dialogue.ts";
+import { checkNarration, recheckSpeech, reviewCuts, reviewVisuals } from "./dialogue.ts";
 import { measure, meterFilter, verify } from "./inspect.ts";
 
 const dusk =
@@ -209,6 +209,7 @@ export async function render(
   else filters.push(concat + ":v=1:a=1[picture][sound]", "[picture]ass=captions.ass:fontsdir=../../../fonts[video]");
   const mixFilters: string[] = [];
   const tracks = ["[sound]"];
+  const background:string[] = [];
   const samples = new Map<string, ReturnType<typeof asset>>();
   const groups = new Map<string, string[]>();
   for (const [i, e] of effects.entries()) {
@@ -224,7 +225,7 @@ export async function render(
   for (const [i, e] of effects.entries()) {
     const source = e.audio ? samples.get(e.audio) : undefined;
     const d = e.duration ?? source!.duration;
-    const base = source ? "[fx" + i + "]atrim=duration=" + d : "sine=f=" + e.hz + ":d=" + d;
+    const base = source ? "[fx" + i + "]atrim=start="+(e.sourceStart??0)+":duration=" + d+",asetpts=PTS-STARTPTS" : "sine=f=" + e.hz + ":d=" + d;
     const label = "[effect" + i + "]";
     mixFilters.push(
       base +
@@ -237,9 +238,29 @@ export async function render(
         ":all=1" +
         label,
     );
-    tracks.push(label);
+    if (e.kind==="foley") background.push(label);
+    else tracks.push(label);
   }
-  const mix = tracks.join("") + "amix=inputs=" + tracks.length + ":normalize=0:duration=first";
+  // Keep voice and foley separate. Both the meter and the final encoder use the same mix.
+  let mix = tracks.join("") + "amix=inputs=" + tracks.length + ":normalize=0:duration=first";
+  for (const [key,bed] of [["ambience",plan.ambience],["music",plan.music]] as const) {
+    if (!bed?.volume) continue;
+    const file=asset(bed.audio,"audio").file;
+    inputs.push("-stream_loop","-1");
+    const label="["+key+"]";
+    mixFilters.push("["+input(file)+":a]aresample=48000,atrim=duration="+duration+
+      ",asetpts=N/SR/TB,aformat=channel_layouts=stereo,volume="+bed.volume+
+      ",afade=t=in:d=0.12,afade=t=out:st="+Math.max(0,duration-0.35)+":d=0.35"+label);
+    if (key==="music") {
+      mixFilters.push(mix+",asplit=2[main][key]",label+"[key]sidechaincompress=threshold=0.02:ratio=6:attack=18:release=350[ducked]");
+      mix="[main]";
+      background.push("[ducked]");
+    } else background.push(label);
+  }
+  if (background.length) {
+    if (mix!=="[main]") mixFilters.push(mix+"[main]");
+    mix="[main]"+background.join("")+"amix=inputs="+(background.length+1)+":normalize=0:duration=first";
+  }
   let level;
   if (plan.targetLufs !== undefined) {
     progress("测量混音响度");
@@ -325,12 +346,14 @@ export async function render(
     const report = await verify(temp, segments, duration);
     if (speechCheck.issues.length) progress("复核成片中的可疑语音");
     const checked = await recheckSpeech(temp, plan, speechCheck);
+    await checkNarration(temp,timing,checked);
     // 以实际混音和入剪画面交集计时。片头的计划静音不属于任何镜头。
     for (const [i, s] of segments.entries()) {
-      if (s.at == null || !s.frames || !timeline[i].volume) continue;
+      const windows=timeline[i].speechWindows;
+      if (s.at == null || !s.frames || (!timeline[i].volume && !windows?.length)) continue;
       for (const [a, b] of report.silence) {
         const at = Math.max(a, s.at), until = Math.min(b, s.at + s.frames / 24);
-        if (until - at < 1.5) continue;
+        if (windows?.length ? !windows.some(w=>Math.min(until,s.at!+w.end)-Math.max(at,s.at!+w.start)>=.65) : until-at<1.5) continue;
         const from = s.sourceFrame / 24 + at - s.at;
         checked.issues.push({ index: i + 1, shot: s.shot, at: +at.toFixed(3), duration: until - at,
           sourceStart: from, sourceEnd: from + until - at, text: "", reason: "粗剪连续静音 " + (until - at).toFixed(2) + " 秒" });

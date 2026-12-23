@@ -111,7 +111,7 @@ async function faces(frame: Frame, compare = true) {
     }
   }
   const seen: number[][] = [];
-  const result: { vector: Float32Array; angle: "front" | "left" | "right"; x: number; y: number; eyeWidth: number; confidence: number }[] = [];
+  const result: { vector: Float32Array; angle: "front" | "left" | "right"; x: number; y: number; eyeWidth: number; confidence: number; mouth:number }[] = [];
   for (const { points, score } of candidates.sort((a, b) => b.score - a.score)) {
     const [x, y] = points[2];
     if (Math.hypot(points[0][0] - points[1][0], points[0][1] - points[1][1]) < 13) continue;
@@ -121,7 +121,19 @@ async function faces(frame: Frame, compare = true) {
     const yaw = ((x - points[0][0]) * dx + (y - points[0][1]) * dy) / (dx * dx + dy * dy) - 0.5;
     const angle = yaw < -0.18 ? "left" : yaw > 0.18 ? "right" : "front";
     const vector = compare ? (await infer("faceMatch", align(frame, points))).first.data as Float32Array : new Float32Array(0);
-    result.push({ vector, angle, x, y, eyeWidth: Math.hypot(dx, dy), confidence: score });
+    // Coarse fallback for installations without FaceMesh. Compare dark oral cavity
+    // pixels to nearby skin at the two detected mouth corners, never to a fixed RGB value.
+    const [lx,ly]=points[3], [rx,ry]=points[4];
+    const width=Math.max(10,rx-lx), cx=(lx+rx)/2, cy=(ly+ry)/2;
+    const oral:number[]=[], skin:number[]=[];
+    for (let v=-.4;v<=.4;v+=.04) for(let u=-.25;u<=.25;u+=.04) {
+      const i=Math.round(cy+v*width+u*(ry-ly)), j=Math.round(cx+u*width);
+      if (i<0 || j<0 || i>=frame.height || j>=frame.width) continue;
+      (Math.abs(v)<.19?oral:skin).push(frame.pixels[(i*frame.width+j)*3]);
+    }
+    const threshold=skin.reduce((a,b)=>a+b,0)/Math.max(1,skin.length)*.55;
+    const mouth=oral.filter(v=>v<threshold).length/Math.max(1,oral.length);
+    result.push({ vector, angle, x, y, eyeWidth: Math.hypot(dx, dy), confidence: score, mouth });
     if (result.length >= 5) break;
   }
   return result;
@@ -363,6 +375,7 @@ export async function analyzeFrames(file: string, shot: Shot) {
       portraitScore: undefined as number | undefined,
       at: +(((i + 0.5) * info.duration) / count).toFixed(2),
       faceCount: matches.length,
+      mouths: matches.slice().sort((a,b)=>a.x-b.x).map(f=>+f.mouth.toFixed(3)),
       angle: matches.length === 1 ? matches[0].angle : undefined,
       costume,
       characters,

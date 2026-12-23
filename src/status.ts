@@ -27,7 +27,7 @@ function progress(jobId: number | undefined, active: boolean) {
   const lost = !active && live.state === "failed" && current?.state === "failed" &&
     current.remoteState === "not_found" && current.remoteId;
   return {
-    current: { jobId, phase: live.detail, shot: current?.state, percent: current?.progress,
+    current: { jobId, timing:live.timing, phase: live.detail, shot: current?.state, percent: current?.progress,
       remoteState: current?.remoteState, checkedAt: current?.checkedAt, retryAt: current?.retryAt, error: current?.error },
     replaceLost: lost ? { jobId, remoteId: lost } : undefined,
   };
@@ -73,8 +73,12 @@ function describe(id: string, active: boolean) {
       if (video) state = view.priorityShots.length ? "粗剪已导出，仍有质检问题" : p.review?.length ? "已导出，待复核" : "已导出";
       return {
         number: story.number, title: story.title, state, shots: story.shots.length, completed: p?.takes.length ?? 0,
-        ...publish(view, story, !active), shotReviews: view.shotReviews,
-        videoRequests: p?.videoRequests,
+        ...publish(view, story, !active), shotReviews: view.shotReviews.map(s=>{
+          const t=s.performance?.timing;
+          if(!t)return s;
+          return {...s,performance:{...s.performance,timing:{...t,matches:t.matches.length}}};
+        }),
+        videoRequests: p?.videoRequests, exportSeconds:finished?.timing?.exportSeconds,
         pendingJobs: p?.pendingJobs,
         takes: ordered?.map(({ index, take }) => ({ shot: index + 1, jobId: take.jobId })),
         shootOrder: p?.order?.map((i) => i + 1),

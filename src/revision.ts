@@ -6,6 +6,7 @@ import { playback, type Series } from "./plans.ts";
 import { unique, type Span } from "./spec.ts";
 import { db } from "./storage.ts";
 import { validate } from "./story.ts";
+import { prepareSound } from "./soundtrack.ts";
 
 export function selectStories(script: Script, numbers?: number[]) {
   const selected = script.episodes.filter((e) => !numbers || numbers.includes(e.number));
@@ -35,7 +36,7 @@ export function trimTake(keep: Span[], head = 0, tail = 0): Span[] {
 }
 
 // 返工只创建子计划。冻结各镜最终选中的任务和剪辑区间，不依赖后续缓存命中。
-export function fork(parent: string, original: Series, change: NonNullable<Preflight["revision"]>) {
+export async function fork(parent: string, original: Series, change: NonNullable<Preflight["revision"]>) {
   const episode = change.episode;
   const before = original.script.episodes.find((e) => e.number === episode);
   const progress = original.episodes[episode];
@@ -51,14 +52,31 @@ export function fork(parent: string, original: Series, change: NonNullable<Prefl
       trims.set(shot, { trimStart, trimEnd });
     }
     const scene = story.shots[shot - 1];
+    if ((edits.lines || edits.audioMode==="native") && !edits.dialogueAudio) {
+      delete scene.dialogueAudio;
+      if (edits.audioMode==="native" || !edits.lines?.length) delete scene.strictTiming;
+      if (edits.lines && !edits.lines.length && !edits.audioMode) delete scene.audioMode;
+    }
+    if (edits.people && !edits.composition) delete scene.composition;
     Object.assign(scene, edits);
     if (edits.people && !edits.outfits && scene.outfits)
       scene.outfits = scene.outfits.filter((o) => scene.people.includes(o.who));
   }
   const script = { ...original.script, episodes: [story], retakes: trims.size === change.shots.length ? 0 : change.retakes ?? 1 };
   validate(script);
+  const track=await prepareSound(script,story,new Map(original.refs),original.sound?.[episode],change.shots);
+  const remix=new Set<number>();
+  for(const {shot,...edits} of change.shots){
+    const keys=Object.keys(edits);
+    if(!keys.length || !keys.every(k=>["effects","lines","dialogueAudio","audioMode"].includes(k)))continue;
+    if(keys.every(k=>k==="effects") ||
+        (original.sound?.[episode]?.shots[shot-1]?.mode==="narration" && track.shots[shot-1].mode==="narration")){
+      remix.add(shot);
+    }
+  }
   const requested = change.shots.map((v) => v.shot).sort((a, b) => a - b);
-  const reshoots = requested.filter((n) => !trims.has(n));
+  const reshoots = requested.filter((n) => !trims.has(n) && !remix.has(n));
+  if(!reshoots.length)script.retakes=0;
   const chain = new Set(reshoots);
   const continuity: number[] = [];
   for (const [i, scene] of story.shots.entries()) {
@@ -82,6 +100,12 @@ export function fork(parent: string, original: Series, change: NonNullable<Prefl
   const frozen = structuredClone(playback(progress).filter(({ index }) => !remake.includes(index + 1)));
   for (const { take, index } of frozen) {
     sourceTask(take.jobId, "shot" + (index + 1));
+    if(remix.has(index+1)){
+      const s=track.shots[index];
+      if(s.mode==="narration" && s.cues?.some(c=>!take.keep.some(([a,b])=>a<=c.start+.02 && b>=c.end-.02)))
+        throw Error("新旁白超出第"+(index+1)+"镜已保留的画面范围，请缩短旁白或同步修改画面时长");
+      take.edits.push("沿用画面，本地重新混音");
+    }
     const trim = trims.get(index + 1);
     if (trim) {
       take.keep = trimTake(take.keep, trim.trimStart, trim.trimEnd);
@@ -94,6 +118,7 @@ export function fork(parent: string, original: Series, change: NonNullable<Prefl
   const revision = { parent, episode, requested, remake, retained, continuity, review, changes };
   const derived: Series = {
     script, revision, refs: original.refs, phase: "返工已规划",
+    sound:{ [episode]:track },
     episodes: { [episode]: {
       order: [...retained, ...remake].map((n) => n - 1),
       takes: frozen.map(({ take }) => take), attempts: [],

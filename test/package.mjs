@@ -22,7 +22,7 @@ export function pack(directory) {
     return [folder + library, folder + "onnxruntime_binding.node"];
   });
   assert.deepEqual(files, [
-    ...modules, "lib/qwenSpeech.py", "package.json", "locale/zh.json", "locale/en.json",
+    ...modules, "lib/qwenSpeech.py", "lib/lipTrack.py", "package.json", "locale/zh.json", "locale/en.json",
     ...runtime, "lib/ort/package.json", "lib/ort/dist/backend.js", "lib/ort/dist/binding.js",
     "lib/ort/dist/index.js", "lib/ort/dist/version.js",
     "third-party/onnxruntime/LICENSE", "third-party/onnxruntime/ThirdPartyNotices.txt",

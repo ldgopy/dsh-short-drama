@@ -1,6 +1,7 @@
 import { corrupted, hash } from "./content.ts";
 import { shotSpec, unique } from "./spec.ts";
 import type { Scene, Script, Story } from "./contract.ts";
+import type { Sound } from "./soundtrack.ts";
 
 export type Reference = {
   picture?: string;
@@ -12,6 +13,39 @@ export type Reference = {
   lookOverride?: string;
 };
 export type Library = Map<string, Reference>;
+
+export function emotional(s: Scene) {
+  return /哭|泣|哽咽|落泪|流泪|抽噎|激动|愤怒|吵|怒|喊|咆哮|崩溃|嘶吼|尖叫|悲痛/.test(
+    [s.visual,...s.lines.map(l=>l.emotion)].join(" "));
+}
+
+// A turn with one visible speaker is safer than three competing mouths. Keep
+// explicitly timed, blocked and continuous scenes intact and show the new count before approval.
+export function splitTurns(script: Script) {
+  const notes: string[] = [];
+  for (const story of script.episodes) {
+    const shots = story.shots.flatMap((s,i)=>{
+      if (s.strictTiming || s.dialogueAudio || s.effects?.length || s.composition || s.followPrevious || story.shots[i+1]?.followPrevious ||
+          s.audioMode==="native" || /一镜到底|同框|同一画面/.test(s.visual) ||
+          new Set(s.lines.map(l=>l.who)).size<3 || s.lines.some(l=>!s.people.includes(l.who))) return [s];
+      const turns:Scene["lines"][] = [];
+      for (const line of s.lines) {
+        if (turns.at(-1)?.[0].who!==line.who) turns.push([]);
+        turns.at(-1)!.push(line);
+      }
+      notes.push("第"+story.number+"集原第"+(i+1)+"镜按发言顺序拆为"+turns.length+"个正反打镜头，时长和预算已重算");
+      return turns.map(lines=>{
+        const who=lines[0].who;
+        return { ...s, lines, people:[who], outfits:s.outfits?.filter(o=>o.who===who),
+          seconds:Math.min(15,Math.max(4,Math.ceil(s.seconds/turns.length),Math.ceil(lines.reduce((n,l)=>n+l.text.length,0)/4+0.7))),
+          visual:(s.visual.slice(0,610)+"。正反打，只拍"+who+"的半身近景，视线朝向画外对方，保持轴线和光线。") };
+      });
+    });
+    if (shots.length>100) throw Error("多人正反打拆分后超过每集 100 镜，请分集");
+    story.shots = shots;
+  }
+  return notes;
+}
 
 export function wardrobe(script: Script, shot: Scene, who: string) {
   const outfits = script.cast.find((person) => person.name === who)?.outfits;
@@ -72,7 +106,7 @@ export function shootOrder(script: Script, story: Story, refs: Library) {
   return order;
 }
 
-export function validate(script: Script) {
+export function validate(script: Script,beforeSplit=false) {
   const names = [...script.cast, ...script.objects].map((entry) => entry.name);
   unique(names, (value) => value);
   unique(script.episodes, (e) => e.number);
@@ -83,15 +117,21 @@ export function validate(script: Script) {
     unique(person.outfits ?? [], (o) => o.name);
     if (person.actorId && person.source) throw Error(person.name + " 不能同时指定演员和导入人像");
   }
-  if (corrupted(JSON.stringify(script)) || /<(Picture|Audio|Video)\s*\d+>/i.test(JSON.stringify(script)))
+  if (corrupted(JSON.stringify(script)) || /<\/?(?:Picture|Audio|Video|Subject|d)\s*\d*\s*>/i.test(JSON.stringify(script)))
     throw Error("请清理剧本乱码或手写的素材标签，引用由插件生成");
   for (const story of script.episodes) {
     for (const [i, shot] of story.shots.entries()) {
       const prefix = "第" + story.number + "集第" + (i + 1) + "镜";
       unique([...shot.people, ...shot.objects], (s) => s);
       const speakers = new Set(shot.lines.map((line) => line.who));
+      if (shot.audioMode==="narration" && !narrator(shot)) throw Error(prefix+" 独立旁白只适用于一位画外讲述者");
+      if ((shot.audioMode==="drive" || shot.dialogueAudio || shot.strictTiming) && !shot.lines.length)
+        throw Error(prefix+" 录音必须同时给出实际台词");
+      if (shot.audioMode==="native" && (shot.dialogueAudio || shot.strictTiming)) throw Error(prefix+" 原生模式不能同时绑定对白录音或要求严格同步");
+      if (shot.composition && shot.people.length<2) throw Error(prefix+" 同框图至少需要两位出镜角色");
+      if (shot.effects?.some(e=>e.at>=shot.seconds)) throw Error(prefix+" 音效起点超出本镜");
       if (shot.followPrevious && !i) throw Error(prefix + " 首镜不能接上镜");
-      if (speakers.size > 3 || shot.people.length + shot.objects.length + Number(!!shot.followPrevious) > 9)
+      if (!beforeSplit && (speakers.size > 3 || shot.people.length + shot.objects.length + Number(!!shot.followPrevious) + Number(!!shot.composition)> 9))
         throw Error(prefix + " 超过单镜 3 个音色或 9 张参考图的上限");
       for (const role of [...shot.people, ...speakers]) if (!cast.has(role)) throw Error(prefix + " 未声明角色 " + role);
       for (const item of shot.objects) if (!objects.has(item)) throw Error(prefix + " 未声明场景或道具 " + item);
@@ -103,7 +143,7 @@ export function validate(script: Script) {
       unique(shot.outfits ?? [], (o) => o.who);
       for (const o of shot.outfits ?? []) if (!shot.people.includes(o.who) || !wardrobe(script, shot, o.who))
         throw Error(prefix + " 角色未出镜或未声明该套服装 " + o.who + " " + o.name);
-      if (shot.lines.reduce((sum, line) => sum + line.text.replace(/[^\p{L}\p{N}]/gu, "").length, 0) > (shot.seconds - 0.5) * 4)
+      if (!beforeSplit && shot.lines.reduce((sum, line) => sum + line.text.replace(/[^\p{L}\p{N}]/gu, "").length, 0) > (shot.seconds - 0.5) * 4)
         notes.push(prefix + " 台词可能超时，请考虑拆镜");
       if (shot.lines.some((line) => !/[\p{L}\p{N}]/u.test(line.text))) throw Error(prefix + " 台词缺少可识别内容");
     }
@@ -111,10 +151,14 @@ export function validate(script: Script) {
   return notes;
 }
 
-export function makeShot(script: Script, episode: Story, index: number, attempt: number, refs: Library, anchor?: string) {
+export function makeShot(script: Script, episode: Story, index: number, attempt: number, refs: Library, anchor?: string,
+  track?: Sound, repair?: string) {
   const shot = episode.shots[index];
   const voiceOver = narrator(shot);
-  const speakers = [...new Set(shot.lines.map((line) => line.who))];
+  const separate = track?.mode==="narration" && !!track.speech;
+  const drive = track?.mode==="drive" ? track.speech : undefined;
+  const speakers = separate ? [] : [...new Set(shot.lines.map((line) => line.who))];
+  const composition = track?.composition && track.composition!==anchor ? track.composition : undefined;
   const images: string[] = [], voices: string[] = [];
   const people: string[] = [], props: { image: string }[] = [];
   const faceRefs: Record<string, string[]> = {};
@@ -128,7 +172,7 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
     if (!ref?.locked && ref?.picture?.endsWith("Object") && (attempt || (voiceOver && shot.people.length))) return;
     return ref?.picture;
   }
-  let remaining = 9 - Number(!!anchor) - shot.people.filter((n) => refs.get(n)?.picture).length -
+  let remaining = 9 - Number(!!anchor) - Number(!!composition) - shot.people.filter((n) => refs.get(n)?.picture).length -
     shot.objects.filter(objectPicture).length;
   const candidates = shot.people.map((who) => {
     const ref = refs.get(who);
@@ -169,7 +213,7 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
       hints.push([(tag ? tag + "仅参考" + who + "的外貌" : who) + "，" + look, ...(details ?? []),
         ...(outfit ? [who + "的人像仅固定五官和发型，本镜穿" + outfit.name + "，" + outfit.look] : [])].join("。"));
     }
-    if (speakers.includes(who)) {
+    if (!drive && speakers.includes(who)) {
       const tag = ref?.voice ? "<Audio " + voices.push(ref.voice) + ">仅参考音色，" : "";
       voicesText.push(tag + who + (shot.people.includes(who) ? "说话" : "画外音") + "，" + role.voice);
     }
@@ -183,11 +227,15 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
   }
   if (anchor) hints.push("<Picture " + images.push(anchor) + ">是上镜末段，开头接续人物姿势、位置和光线");
   if (anchor && props.length < 8) props.push({ image: anchor });
+  const group = composition && images.length < 9 ? "<Picture "+images.push(composition)+">" : undefined;
   hints.push(shot.visual, attempt ? "稳定长镜头，保持同一场景和主体，动作连贯，不切镜、不闪白、不插入参考图" : "一个连续镜头");
   hints.push("无字幕，无水印");
   // 朗读文本放在末尾，避免读完后接着念画面说明。整个提示中每句台词只出现一次。
   const sound = [];
-  if (shot.lines.length) {
+  if (separate) {
+    // No transcript or speaker reference is sent to H3 on the voice-over route.
+    sound.push("仅现场环境声，画面中人物闭口，不做说话动作，全程无人声、无歌声、无配乐");
+  } else if (shot.lines.length) {
     sound.push(...voicesText);
     if (attempt) sound.push("人声清晰干净，逐字读准，保留完整尾音，不抢读、不叠声、不重复");
     if (voiceOver) {
@@ -201,20 +249,53 @@ export function makeShot(script: Script, episode: Story, index: number, attempt:
   else sound.push(attempt ? "从头到尾只有清晰自然的现场环境声，完全没有人声或歌声" : "仅现场环境声，无人说话");
   // 片名、质检档位、补拍预算和其他镜头的编辑不改变本镜随机种子。
   const seed = parseInt(hash([shot.visual, episode.number, index, attempt]).slice(0, 7), 16);
+  const visible = shot.lines.length && (!voiceOver || !!drive) && !separate;
+  let prompt = hints.join("。") + "。\n声音（无配乐）\n" + sound.join("\n");
+  if (visible) {
+    const ids = [...new Set([...shot.people,...speakers])];
+    const tag = (who:string)=>"<Subject "+(ids.indexOf(who)+1)+">";
+    const lines = shot.lines.map((l,i)=>{
+      const listen = shot.people.filter(p=>p!==l.who).map(tag).join(" and ");
+      const emotion = l.emotion ? " ("+l.emotion+")" : "";
+      const cue = track?.cues?.length===shot.lines.length ? track.cues[i] : undefined;
+      const when = cue ? "At "+cue.start.toFixed(2)+"–"+cue.end.toFixed(2)+"s, " : "";
+      return when+tag(l.who)+(shot.people.includes(l.who) ? " speaks" : " speaks off camera")+emotion+
+        " <d>[" + (/[\u3400-\u9fff]/.test(l.text)?"Chinese":"English")+"] "+l.text+"</d>."+
+        (listen?" "+listen+" listens silently with a natural reaction, lips at rest.":"")+
+        (l.pause?" Pause "+l.pause+"s.":"");
+    });
+    const both = shot.people.length===2 && speakers.every(p=>shot.people.includes(p));
+    prompt = ["subject_definitions:",
+      ...ids.map((who,i)=>tag(who)+" is "+who+(i<shot.people.length && both?(i?" on the right":" on the left"):"")+"."),
+      ...hints.slice(1,-3),...voicesText,
+      group && group+" fixes the two-shot composition, framing and blocking.",
+      drive && "<Audio 1> is the complete dialogue recording including pauses.",
+      "summary:",hints[0]+"。"+shot.visual,
+      "retention_analysis:",drive ? "<Audio 1>: fully_copy - reuse the entire original soundtrack including all voices, words, breaths, pauses and original timing." :
+        "Keep speaker identity and voice timbre consistent. Generate synchronized dialogue and movement.",
+      "detailed_description:", "[Shot 1] "+hints.at(-2)+". "+(both?"Continuous static two-shot. Keep both faces and mouths visible. ":"")+
+        "No subtitles, captions, graphics or watermark. Only the speaker articulates. React with eyes and posture. Lips rest during silence.",
+      attempt ? repair || "Hold the shot. Keep each full line audible exactly once. Do not read directions." : undefined,
+      ...lines,"overall_soundscape:",drive?"Replay the recording once. No other speech or score.":
+        "Quiet location sound beneath the distinct voices. No overlapping dialogue, narration or music.",
+      "non_diegetic_music: None."].filter(Boolean).join("\n");
+  }
   const request = shotSpec.parse({
     id: "shot" + (index + 1),
-    prompt: hints.join("。") + "。\n声音（无配乐）\n" + sound.join("\n"),
-    dialogue: shot.lines.map((l) => l.text),
+    prompt,
+    dialogue: separate ? [] : shot.lines.map((l) => l.text),
     quality: script.quality,
     anchor,
     faceRefs,
     costumes: Object.keys(costumes).length ? costumes : undefined,
     portrait: portraitScene(shot) && (!people.length || shot.portrait) ? true : undefined,
-    speakers: shot.lines.map(({ who }) => {
+    speakers: (separate ? [] : shot.lines).map(({ who }) => {
       const ref = refs.get(who);
-      return { who, voices: ref?.voice ? [ref.voice, ...ref.samples ?? []] : [] };
+      const sample=track?.samples?.find(s=>s.who===who)?.audio;
+      return { who, voices: sample ? [sample] : ref?.voice ? [ref.voice, ...ref.samples ?? []] : [] };
     }),
-    generate: { seed, images, voices, steps: !attempt && (images.length || voices.length) ? 18 : 32, duration: shot.seconds },
+    generate: { seed, images, voices, steps: !attempt && (images.length || voices.length || drive) ? 18 : 32,
+      ...(drive ? { dialogueAudio:drive } : { duration: shot.seconds }) },
     people, props,
   });
   return { request };

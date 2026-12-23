@@ -61,6 +61,8 @@ const subtitle = z
 const effect = z
   .strictObject({
     at: seconds,
+    sourceStart: seconds.optional(),
+    kind: z.enum(["narration","foley"]).optional(),
     audio: name.optional(),
     hz: z.number().min(30).max(16000).optional(),
     duration: length.optional(),
@@ -85,12 +87,16 @@ const clip = z
     audioShot: name.optional(),
     audioStart: seconds.optional(),
     volume: volume.default(1),
+    speechWindows:z.array(z.strictObject({start:seconds,end:length,text:text.optional()})).max(100).optional(),
     mute: z.array(span).max(50).default([]).describe("相对于所选音源原片的静音区间"),
     removeAudio: span.optional(),
     delay: seconds.default(0),
   })
   .refine((c) => c.end == null || c.end > c.start, "剪辑区间无效");
+const bed = z.strictObject({ audio: name, volume });
 export const edits = {
+  music: bed.optional(),
+  ambience: bed.optional(),
   timeline: z.array(clip).min(1).max(500).optional(),
   title: z
     .strictObject({
@@ -104,7 +110,7 @@ export const edits = {
     .optional(),
   targetLufs: z.number().min(-30).max(-12).optional().describe("可选整集响度目标，限制真峰值，默认保留原混音"),
   subtitles: z.array(subtitle).max(3000).default([]),
-  effects: z.array(effect).max(200).default([]),
+  effects: z.array(effect).max(1000).default([]),
   mode: z
     .enum(["prepare", "review", "export", "repair"])
     .default("export")
