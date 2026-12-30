@@ -11,6 +11,7 @@ export const output = join(root, "output", instance);
 for (const dir of [data, output, join(data, "assets"), join(data, "shots"), join(data, "reviews")])
   mkdirSync(dir, { recursive: true });
 export const db = new DatabaseSync(join(data, "jobs.sqlite"));
+export const promptLength = "case when json_valid(spec) then length(json_extract(spec,'$.prompt')) end";
 db.exec("pragma busy_timeout=10000; pragma journal_mode=WAL; pragma synchronous=FULL;");
 db.exec(`
   create table if not exists shots (key text primary key, spec text, file text, state text, remote text, remoteState text, checkedAt integer, progress real default 0, error text, attempts integer default 0, due integer default 0);
@@ -20,6 +21,9 @@ db.exec(`
   create table if not exists scans(file text primary key, size integer, mtime real, result text);
   create table if not exists pictures (key text primary key,file text,size integer,mtime real);
   create table if not exists dramaPlans (id text primary key, state text not null);
+  create index if not exists jobsByState on jobs(state);
+  create index if not exists shotsByStateDue on shots(state,due);
+  create index if not exists shotsByPromptLength on shots(${promptLength});
 `);
 
 export function transaction<T>(fn: () => T) {

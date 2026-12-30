@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { scanSource } from "./inspect.ts";
 import { draftEpisode } from "./draft.ts";
-import { getJob } from "./jobs.ts";
+import { getJob } from "./jobStore.ts";
 import { hash } from "./content.ts";
 import { asset, extract } from "./media.ts";
 import type { Sound,Soundtrack } from "./soundtrack.ts";

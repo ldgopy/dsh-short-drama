@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { hash } from "./content.ts";
 import type { Story } from "./contract.ts";
 import type { Screening } from "./dailies.ts";
 import { ffmpeg, writeAtomic } from "./media.ts";
-import { escape, sceneText, url } from "./preview.ts";
+import { escape, previewPrefix, sceneText, unchanged, url } from "./preview.ts";
 
 const MiB = 1024 * 1024;
 const proxy = (file: string) => join(dirname(file), "preview.mp4");
@@ -68,19 +67,10 @@ if(location.protocol==="file:"&&document.querySelector("main[data-live]"))setInt
 },10000);
 `;
 
-function unchanged(file: string, prefix: string) {
-  if (!existsSync(file)) return false;
-  const fd = openSync(file, "r");
-  try {
-    const buf = Buffer.alloc(prefix.length);
-    return readSync(fd, buf) === buf.length && buf.toString() === prefix;
-  } finally { closeSync(fd); }
-}
-
 export function writeScreening(view: Screening, story: Story) {
   const { id, episode, version, previousVideo, video, shotReviews: shots, reviewPage, active } = view;
   const cut = video && fresh(video) ? proxy(video) : video;
-  const prefix = `<!doctype html><!--${hash([view, story, cut, css, script])}-->`;
+  const prefix = previewPrefix([view, story, cut, css, script], [cut, ...shots.flatMap((s) => [s.video, s.recording])]);
   if (unchanged(reviewPage, prefix)) return;
   // 限制 base64 后的页面大小。大文件仍有独立的 Harness 链接及系统浏览器原片入口。
   let available = 21 * MiB, external = false;
@@ -89,7 +79,7 @@ export function writeScreening(view: Screening, story: Story) {
     let src = url(file);
     if (size && size <= (main ? 8 * MiB : available)) {
       available -= size;
-      src = "data:video/mp4;base64," + readFileSync(file).toString("base64");
+      src = "data:video/mp4;base64," + readFileSync(file, "base64");
     } else external = true;
     return `<video controls playsinline preload="metadata"${main ? ' id="cut"' : ""} aria-label="${label}" src="${src}"></video>`;
   }

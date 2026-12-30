@@ -1,5 +1,6 @@
 import { readPlan, lockPlan, playback } from "./plans.ts";
-import { status, getJob } from "./jobs.ts";
+import { dirname } from "node:path";
+import { status } from "./jobs.ts";
 import { outputPaths } from "./edit.ts";
 import { asset } from "./media.ts";
 import { canApprove } from "./casting.ts";
@@ -83,7 +84,7 @@ function describe(id: string, active: boolean) {
         takes: ordered?.map(({ index, take }) => ({ shot: index + 1, jobId: take.jobId })),
         shootOrder: p?.order?.map((i) => i + 1),
         ...progress(p?.video ? undefined : entry, active),
-        video, seconds: p?.duration, ...(p?.exportJob && video ? outputPaths(getJob(p.exportJob).dir) : {}),
+        video, seconds: p?.duration, ...(p?.exportJob && video ? outputPaths(dirname(video)) : {}),
         edits: ordered?.flatMap(({ take, index }) => take.edits.map((s) => (index + 1) + "镜 " + s)),
         review: p?.review,
         voiceChecks: ordered?.flatMap(({ take, index }) => (take.voiceChecks ?? []).map((s) => ({ shot: index + 1, ...s }))),

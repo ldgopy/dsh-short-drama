@@ -141,19 +141,34 @@ export async function probe(path: string): Promise<Media> {
     frameCount: Number(video?.nb_frames) || undefined,
   };
 }
-// 仅供已落盘的镜头和预览使用。下载验收与成片校验始终直接调用 probe。
+const readProbe = db.prepare("select info from mediaInfo where file=? and size=? and mtime=?");
+const saveProbe = db.prepare("insert or replace into mediaInfo(file,size,mtime,info) values (?,?,?,?)");
+const probing = new Map<string, Promise<Media>>();
+
+export function rememberProbe(file: string, info: Media) {
+  const { size, mtimeMs } = statSync(file);
+  saveProbe.run(file, size, mtimeMs, JSON.stringify(info));
+}
+
+// Only share probes for the same file version. Download and final validation
+// still probe the actual temp file, regardless of any cached metadata.
 export async function cachedProbe(file: string): Promise<Media> {
   const { size, mtimeMs } = statSync(file);
-  const row = db.prepare("select info from mediaInfo where file=? and size=? and mtime=?").get(file, size, mtimeMs);
+  const row = readProbe.get(file, size, mtimeMs);
   if (row) return JSON.parse(String(row.info));
-  const info = await probe(file);
-  db.prepare("insert or replace into mediaInfo(file,size,mtime,info) values (?,?,?,?)").run(
-    file,
-    size,
-    mtimeMs,
-    JSON.stringify(info),
-  );
-  return info;
+  const key = JSON.stringify([file, size, mtimeMs]);
+  const pending = probing.get(key);
+  if (pending) return pending;
+  const task = probe(file).then((info) => {
+    saveProbe.run(file, size, mtimeMs, JSON.stringify(info));
+    return info;
+  });
+  probing.set(key, task);
+  try {
+    return await task;
+  } finally {
+    probing.delete(key);
+  }
 }
 const types: Record<string, string> = {
   ".mp4": "video/mp4",
@@ -176,6 +191,39 @@ export function asset(name: string, type: string): Asset {
   if (!value.mime.startsWith(type + "/") || !existsSync(value.file)) throw Error("素材缺失或类型不符 " + name);
   return value;
 }
+// Only for mono PCM generated here. External files always go through register
+// and FFprobe. Preserve the exact WAV bytes and content IDs used by older plans.
+export function registerPcm(x: Int16Array, rate: number) {
+  if (!x.length || !Number.isSafeInteger(rate) || rate <= 0) throw Error("无效的 PCM 音频");
+  const buf = Buffer.alloc(44);
+  buf.write("RIFF");
+  buf.writeUInt32LE(x.byteLength + 36, 4);
+  buf.write("WAVEfmt ", 8);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(x.byteLength, 40);
+  const bytes = Buffer.concat([buf, Buffer.from(x.buffer, x.byteOffset, x.byteLength)]);
+  const checksum = createHash("sha256").update(bytes).digest("hex");
+  const file = join(data, "assets", "media" + checksum + ".wav");
+  const name = "import" + checksum.slice(0, 48);
+  if (!existsSync(file)) writeAtomic(file, bytes);
+  const duration = +(x.length / rate).toFixed(6);
+  return saveAsset({ name, file, mime: "audio/wav", width: 0, height: 0, audio: true, duration, audioDuration: duration });
+}
+
+function saveAsset(value: Asset) {
+  db.prepare("insert or ignore into assets values (?,?)").run(value.name, JSON.stringify(value));
+  const current = asset(value.name, value.mime.split("/")[0]);
+  if (current.file !== value.file) throw Error("素材名被占用，请换名 " + value.name);
+  return current;
+}
+
 export async function register(name: string | undefined, source: string): Promise<Asset> {
   const ext = extname(source).toLowerCase();
   const mime = mediaType(source);
@@ -197,10 +245,7 @@ export async function register(name: string | undefined, source: string): Promis
     )
       throw Error("媒体内容与扩展名不符 " + name);
     if (!existsSync(file)) renameSync(temp, file);
-    db.prepare("insert or ignore into assets values (?,?)").run(name, JSON.stringify({ name, file, mime, ...info }));
-    const current = asset(name, mime.split("/")[0]);
-    if (current.file !== file) throw Error("素材名被占用，请换名 " + name);
-    return current;
+    return saveAsset({ name, file, mime, ...info });
   } finally {
     rmSync(temp, { force: true });
   }

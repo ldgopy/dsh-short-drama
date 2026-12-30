@@ -42,6 +42,7 @@
     "prepack": "npm run build",
     "pack:release": "npm run build && node test/release.mjs",
     "typecheck": "tsc --noEmit",
+    "benchmark": "npm run build && node scripts/benchmark.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "pretest:desktop": "npm run build",
     "test:desktop": "node test/desktop.mjs"

@@ -227,8 +227,9 @@ test("continuous approval binds the script, selected episode, attempt, cache and
   assert.equal(auto.prepare(1, 1, 1, refs).reuseOnly, false);
   assert.throws(() => auto.prepare(2, 1, 0, refs), /超出本轮清单/);
   assert.throws(() => auto.prepare(1, 1, 2, refs), /超出本轮清单/);
-  const shot2 = prepareShot(planId, series, e, 1, 0, new Map());
-  db.prepare("insert into shots(key,state) values (?, 'polling')").run(hash([process.env.DRAMA_VIDEO_URL, parameters(shot2)]));
+  const { shot: shot2, request } = prepareShot(planId, series, e, 1, 0, new Map());
+  db.prepare("insert into shots(key,spec,state) values (?, ?, 'polling')").run(
+    hash([process.env.DRAMA_VIDEO_URL, request]), JSON.stringify(shot2));
   series.episodes[1] = { order: [0, 1, 2], takes: [], attempts: [], current: 52, pendingJobs: { 3: 53 } };
   const resumed = await checklist(series, { planId });
   assert.equal(resumed.report.maxVideoRequests, 3);
@@ -270,7 +271,7 @@ test("do not detach a continuation, borrow a different outfit, expose a hidden f
 
 test("misplaced portrait hints are corrected before scheduling, hashing or building requests", async () => {
   const shots = [shot([], "江面", { portrait: true }), shot(people, "同舟", { portrait: true }),
-    shot(["周岚"], "转身", { portrait: true, followPrevious: true, lines: [{ who: "周岚", text: "等我" }] }),
+    shot(["周岚"], "转身", { portrait: true, followPrevious: true, audioMode: "native", lines: [{ who: "周岚", text: "等我" }] }),
     shot(["陈功"], "正脸", { portrait: true }), shot(["周岚"], "正脸", { portrait: true })];
   const saved = await save(story(shots));
   assert.equal(saved.maxVideoRequests, 5);
@@ -385,7 +386,7 @@ test("preflight lists only effective image and voice references in wire order, i
   const source = join(root, "voice.wav");
   execFileSync(ffmpegPath, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=330", "-t", "1", source], { windowsHide: true });
   const sample = await register(undefined, source);
-  const scripts = story([shot(["周岚"], "走到窗前", { lines: [{ who: "周岚", text: "雨停了" }], objects: ["客厅"] })],
+  const scripts = story([shot(["周岚"], "走到窗前", { audioMode: "native", lines: [{ who: "周岚", text: "雨停了" }], objects: ["客厅"] })],
     { objects: [{ name: "客厅", look: "落地窗", image: picture }], retakes: 2 });
   const saved = await save(scripts);
   const { planId } = saved;
@@ -454,4 +455,13 @@ test("the full sheet previews retained clips in playback order within a bounded 
   assert.equal(episode.shotReviews[2].state, "原片缺失");
   assert.deepEqual(episode.shotReviews.map((s) => s.video), [...videos, undefined]);
   assert.equal(episode.reviewPage, info.reviews[0].reviewPage);
+  const before = statSync(info.sheet, { bigint: true }).mtimeNs;
+  await preview({ planId });
+  assert.equal(statSync(info.sheet, { bigint: true }).mtimeNs, before);
+  writeFileSync(videos[0], "replaced");
+  const updated = await preview({ planId });
+  assert.equal(updated.confirmation, info.confirmation);
+  for (const file of [info.sheet, episode.reviewPage]) {
+    assert.match(readFileSync(file, "utf8"), /data:video\/mp4;base64,cmVwbGFjZWQ=/);
+  }
 });

@@ -3,6 +3,8 @@ import { requireMedia, requireNative } from "./runtime.ts";
 import type { Video } from "./video.ts";
 
 async function run() {
+  // Credentials arrive via stdin. Native dependency checks never need them.
+  delete process.env.DRAMA_VIDEO_TOKEN;
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -16,8 +18,7 @@ async function run() {
   if (action === "dramaStatus" && !planId) return (await import("./diagnostics.ts")).diagnose();
   if (action === "dramaSetup") {
     const { quality, lips } = setup.parse(input);
-    requireMedia();
-    requireNative();
+    await Promise.all([requireMedia(), requireNative()]);
     await (await import("./setup.ts")).prepareResources(quality, { installPython: quality === "high", lips });
     return { quality, lipsReady: lips, localReady: true, submitted: false };
   }
@@ -32,7 +33,6 @@ async function run() {
   process.env.DRAMA_INSTANCE = video.instance;
   process.env.DRAMA_VIDEO_URL = video.host ?? "";
   process.env.DRAMA_VIDEO_MODEL = video.model ?? "";
-  process.env.DRAMA_VIDEO_TOKEN = video.token ?? "";
   if (action === "dramaPlan") return (await import("./plans.ts")).save(plan.parse(input));
   if (action === "dramaRehearse") return (await import("./rehearsal.ts")).rehearsal(rehearse.parse(input));
   if (action === "dramaPreflight") return (await import("./preflight.ts")).preview(preflight.parse(input));
@@ -40,8 +40,8 @@ async function run() {
   if (action === "dramaProduce") {
     const request = produce.parse(input);
     if (!request.confirmation) return (await import("./preflight.ts")).preview(preflight.parse(input));
-    requireMedia();
-    requireNative();
+    await Promise.all([requireMedia(), requireNative()]);
+    process.env.DRAMA_VIDEO_TOKEN = video.token ?? "";
     return (await import("./production.ts")).start(request);
   }
   throw Error("未知短剧操作");

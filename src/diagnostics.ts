@@ -7,10 +7,10 @@ import { requireMedia, requireNative } from "./runtime.ts";
 export async function diagnose() {
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const issues: string[] = [];
-  for (const check of [requireMedia, requireNative]) {
-    try {
-      check();
-    } catch (error) {
+  const checks = await Promise.allSettled([requireMedia(), requireNative()]);
+  for (const result of checks) {
+    if (result.status === "rejected") {
+      const error = result.reason;
       issues.push(error instanceof Error ? error.message : String(error));
     }
   }

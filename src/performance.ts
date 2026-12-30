@@ -29,6 +29,9 @@ const round = (n: number) => +n.toFixed(3);
 export function matchRecording(x: Int16Array, y: Int16Array, rate = 2000): Timing {
   const size = Math.round(0.3 * rate),
     step = Math.round(0.2 * rate);
+  if (!Number.isSafeInteger(rate) || step < 1) throw Error("录音对齐采样率无效");
+  const split = Math.ceil(size / 4);
+  const minimum = 0.83, ambiguity = 0.025;
   const energy = new Float64Array(y.length + 1),
     sum = new Float64Array(y.length + 1);
   for (let j = 0; j < y.length; j++) {
@@ -45,26 +48,39 @@ export function matchRecording(x: Int16Array, y: Int16Array, rate = 2000): Timin
     windows++;
     let best = 0,
       peak = 0;
-    const scores: number[] = [];
+    const peaks: { at: number; score: number }[] = [];
     const from = Math.max(0, i - rate * 3),
       to = Math.min(y.length - size, i + rate * 3);
+    let prefixSum = 0, tailPower = 0;
+    for (let k = 0; k < split; k++) prefixSum += block[k];
+    for (let k = split; k < size; k++) tailPower += (block[k] - avg) ** 2;
     for (let j = from; j <= to; j++) {
       const total = sum[j + size] - sum[j];
       const p = energy[j + size] - energy[j] - (total * total) / size;
-      if (p < size * 50 ** 2) {
-        scores.push(0);
-        continue;
-      }
-      let cross = -avg * total;
-      for (let k = 0; k < size; k++) cross += block[k] * y[j + k];
-      const v = Math.abs(cross) / Math.sqrt(power * p);
-      scores.push(v);
+      if (p < size * 50 ** 2) continue;
+      // Bound the remaining centered dot product by Cauchy-Schwarz. Even a
+      // secondary peak can disqualify the best match, so keep the ambiguity margin.
+      const mean = total / size;
+      const head = sum[j + split] - sum[j];
+      const remaining = energy[j + size] - energy[j + split] -
+        2 * mean * (total - head) + (size - split) * mean * mean;
+      let dot = 0;
+      for (let k = 0; k < split; k++) dot += block[k] * y[j + k];
+      const centered = dot - avg * head - mean * (prefixSum - split * avg);
+      const bound = Math.abs(centered) + Math.sqrt(tailPower * Math.max(0, remaining));
+      const norm = Math.sqrt(power * p);
+      const threshold = Math.max(best, minimum) - ambiguity;
+      if (bound < (threshold - 1e-8) * norm) continue;
+      for (let k = split; k < size; k++) dot += block[k] * y[j + k];
+      const v = Math.abs(dot - avg * total) / norm;
+      if (v < threshold) continue;
+      peaks.push({ at: j, score: v });
       if (v > best) {
         best = v;
         peak = j;
       }
     }
-    if (best < 0.83 || scores.some((s, k) => s >= best - 0.025 && Math.abs(k + from - peak) > 0.08 * rate)) continue;
+    if (best < minimum || peaks.some((s) => s.score >= best - ambiguity && Math.abs(s.at - peak) > 0.08 * rate)) continue;
     matches.push({ at: round((i + size / 2) / rate), offset: round((peak - i) / rate), correlation: round(best) });
   }
   const offsets = matches.map((m) => m.offset).sort((a, b) => a - b);
@@ -79,8 +95,8 @@ export function matchRecording(x: Int16Array, y: Int16Array, rate = 2000): Timin
   };
 }
 
-export async function waveform(file: string, input: string) {
-  const [src, dst] = await Promise.all([pcm(input, 2000), pcm(file, 2000)]);
+export async function waveform(file: string, input: string, decoded = pcm(file, 2000)) {
+  const [src, dst] = await Promise.all([pcm(input, 2000), decoded]);
   return matchRecording(src, dst);
 }
 
@@ -236,12 +252,13 @@ export function performance(
 
 export async function inspectPerformance(file: string, scene: Scene, report: Report, track?: Sound) {
   const visible = scene.lines.length && scene.people.length > 0 && scene.people.length <= 2 && !narrator(scene);
+  const input = track?.mode === "drive" && track.speech ? asset(track.speech, "audio").file : undefined;
+  const expression = visible && emotional(scene);
+  const decoded = input || expression ? pcm(file, 2000) : undefined;
   const [timing, lips, samples] = await Promise.all([
-    track?.mode === "drive" && track.speech
-      ? waveform(file, asset(track.speech, "audio").file).catch(() => undefined)
-      : undefined,
+    input ? waveform(file, input, decoded).catch(() => undefined) : undefined,
     visible ? landmarks(file, scene.people.length).catch(() => undefined) : undefined,
-    visible && emotional(scene) ? pcm(file, 2000).catch(() => undefined) : undefined,
+    expression ? decoded?.catch(() => undefined) : undefined,
   ]);
   const result = performance(scene, report, timing, lips, samples);
   if (!timing && track?.mode === "drive")

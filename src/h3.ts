@@ -2,7 +2,7 @@ import { createWriteStream, readFileSync, renameSync, rmSync, statSync } from "n
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { asset, probe } from "./media.ts";
+import { asset, probe, rememberProbe } from "./media.ts";
 import { remoteId, type Shot } from "./spec.ts";
 
 export const host = process.env.DRAMA_VIDEO_URL;
@@ -26,7 +26,9 @@ async function request(path: string, payload?: unknown) {
     ...(payload ? { method: "POST", body: JSON.stringify(payload) } : {}),
   });
   if (!response.ok) {
-    if (!payload && !path.endsWith("/content") && response.status === 404)
+    const missing = !payload && !path.endsWith("/content") && response.status === 404;
+    if (token || missing) await response.body?.cancel().catch(() => {});
+    if (missing)
       throw Object.assign(Error("视频服务 HTTP 404，未找到远端任务"), { status: 404 });
     if (token) throw Error("视频服务 HTTP " + response.status);
     throw Error("H3 HTTP " + response.status + " " + (await response.text()).slice(0, 350));
@@ -95,6 +97,7 @@ export async function download(id: string, dest: string) {
     const info = await probe(temp);
     if (!info.width || !info.duration) throw Error("下载的文件不是有效视频");
     renameSync(temp, dest);
+    rememberProbe(dest, info);
   } finally {
     rmSync(temp, { force: true });
   }

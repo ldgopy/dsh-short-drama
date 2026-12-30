@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Scene, Story } from "./contract.ts";
 import { closeReading } from "./dialogue.ts";
 import { source, speechNotes, type Take } from "./edit.ts";
-import { findTask } from "./jobs.ts";
+import { findTask } from "./jobStore.ts";
 import { playback, type Series } from "./plans.ts";
 import { fileLink } from "./preview.ts";
 import { writeScreening } from "./screening.ts";

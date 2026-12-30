@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { statSync } from "node:fs";
-import { getJob, mark } from "./jobs.ts";
+import { getJob, mark } from "./jobStore.ts";
 import { modelWorker, writeAtomic } from "./media.ts";
 import { scanSource } from "./inspect.ts";
 import { cachedSpeech, cachedVision, framePath, readReviews, compare, type Segment } from "./dialogue.ts";

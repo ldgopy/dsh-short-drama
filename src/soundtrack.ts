@@ -1,9 +1,9 @@
-import { lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Scene, Script, Story } from "./contract.ts";
 import { validateAudio } from "./content.ts";
 import { importAsset } from "./imports.ts";
-import { asset, ffmpeg, register } from "./media.ts";
+import { asset, ffmpeg, register, registerPcm, type Asset } from "./media.ts";
 import { data } from "./storage.ts";
 import { emotional, narrator, silentScene, type Library } from "./story.ts";
 import { synthesize, type Utterance } from "./localSpeech.ts";
@@ -34,14 +34,24 @@ export function soundLabel(s?: Sound) {
     .join(" · ");
 }
 
-async function localAudio(path: string, max: number) {
-  validateAudio(path);
-  const f = lstatSync(path);
-  if (!f.isFile() || !f.size || f.size > 256 * 1024 * 1024) throw Error("音频需为不超过 256 MiB 的本地普通文件");
-  const audio = await register(undefined, path);
-  if (audio.width || audio.duration > max + 0.03 || audio.duration < 0.1)
-    throw Error("音频长度不符，最长 " + max + " 秒，请调整时长");
-  return audio;
+// Freeze a repeated recording or effect once per episode, checking the length
+// against each use independently. Replanning must see edits to the source file.
+function audioImports() {
+  const files = new Map<string, Promise<Asset>>();
+  return async (path: string, max: number) => {
+    let pending = files.get(path);
+    if (!pending) {
+      validateAudio(path);
+      const f = lstatSync(path);
+      if (!f.isFile() || !f.size || f.size > 256 * 1024 * 1024) throw Error("音频需为不超过 256 MiB 的本地普通文件");
+      pending = register(undefined, path);
+      files.set(path, pending);
+    }
+    const audio = await pending;
+    if (audio.width || audio.duration > max + 0.03 || audio.duration < 0.1)
+      throw Error("音频长度不符，最长 " + max + " 秒，请调整时长");
+    return audio;
+  };
 }
 
 export async function pcm(file: string, rate: number) {
@@ -88,24 +98,6 @@ function levelLine(x: Int16Array) {
   return x;
 }
 
-async function storeWave(file: string, x: Int16Array) {
-  const buf = Buffer.alloc(44);
-  buf.write("RIFF");
-  buf.writeUInt32LE(x.byteLength + 36, 4);
-  buf.write("WAVEfmt ", 8);
-  buf.writeUInt32LE(16, 16);
-  buf.writeUInt16LE(1, 20);
-  buf.writeUInt16LE(1, 22);
-  buf.writeUInt32LE(rate, 24);
-  buf.writeUInt32LE(rate * 2, 28);
-  buf.writeUInt16LE(2, 32);
-  buf.writeUInt16LE(16, 34);
-  buf.write("data", 36);
-  buf.writeUInt32LE(x.byteLength, 40);
-  writeFileSync(file, Buffer.concat([buf, Buffer.from(x.buffer, x.byteOffset, x.byteLength)]));
-  return (await register(undefined, file)).name;
-}
-
 function delivery(script: Script, scene: Scene, refs: Library) {
   if (!scene.lines.length) return silentScene(scene) ? "silent" : "ambient";
   if (scene.audioMode === "native") return "native";
@@ -132,9 +124,9 @@ function gender(actor: Script["cast"][number]) {
   return female.test(actor.look) ? "Female" : "Male";
 }
 
-async function recording(s: Sound, scene: Scene, dir: string, index: number, lines: Utterance[], names: string[]) {
+async function recording(s: Sound, scene: Scene, lines: Utterance[], names: string[],
+  localAudio: ReturnType<typeof audioImports>) {
   const dst = new Int16Array(scene.seconds * rate);
-  const file = join(dir, "mix" + index + ".wav");
   const cues: Cue[] = [];
   const samples = new Map<string, Int16Array>();
   if (scene.dialogueAudio) {
@@ -203,7 +195,7 @@ async function recording(s: Sound, scene: Scene, dir: string, index: number, lin
       pos += voice.length + gap;
     }
   }
-  s.speech = await storeWave(file, dst);
+  s.speech = registerPcm(dst, rate).name;
   s.cues = cues;
   if (s.mode === "drive") {
     s.samples = [];
@@ -211,10 +203,7 @@ async function recording(s: Sound, scene: Scene, dir: string, index: number, lin
       if (voice.length >= 1.2 * rate)
         s.samples.push({
           who,
-          audio: await storeWave(
-            join(dir, "sample" + index + "-" + s.samples.length + ".wav"),
-            voice.subarray(0, 8 * rate),
-          ),
+          audio: registerPcm(voice.subarray(0, 8 * rate), rate).name,
         });
   }
 }
@@ -237,6 +226,7 @@ export async function prepareSound(
   }[],
 ) {
   const dir = mkdtempSync(join(data, "sound-"));
+  const localAudio = audioImports();
   const pack: Soundtrack = parent ? structuredClone(parent) : { shots: [] };
   const work: { scene: Scene; s: Sound; i: number; start: number; lines: Utterance[] }[] = [];
   const requests: Utterance[] = [];
@@ -332,7 +322,7 @@ export async function prepareSound(
       while (next < work.length) {
         const { scene, s, i, start, lines } = work[next++];
         try {
-          await recording(s, scene, dir, i, lines, names.slice(start, start + lines.length));
+          await recording(s, scene, lines, names.slice(start, start + lines.length), localAudio);
         } catch (e) {
           if (
             scene.dialogueAudio ||

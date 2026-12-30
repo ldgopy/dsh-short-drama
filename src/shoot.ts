@@ -1,7 +1,5 @@
 import { hash } from "./content.ts";
-import { db } from "./storage.ts";
-import { host, parameters } from "./h3.ts";
-import type { Episode } from "./spec.ts";
+import { resolveShot } from "./shotCache.ts";
 import type { Story, Script } from "./contract.ts";
 import type { Series, Progress } from "./plans.ts";
 import { makeShot, portraitScene, shootOrder, type Library } from "./story.ts";
@@ -37,20 +35,6 @@ export function orderFor(script: Script, story: Story, refs: Library, p?: Progre
     ? story.shots.map((_, i) => i) : shootOrder(script, story, refs));
 }
 
-// 老版用计划号派生随机种子。仅在完整生成请求的哈希命中时沿用，包含原参考素材和补拍序号。
-function matchRequest(shot: Episode["shots"][number], number: number, index: number, attempt: number) {
-  const request = parameters(shot);
-  const find = db.prepare("select 1 from shots where key=?");
-  if (find.get(hash([host, request]))) return true;
-  for (const { id } of db.prepare("select id from dramaPlans").iterate()) {
-    const seed = parseInt(hash([id, number, index, attempt]).slice(0, 7), 16);
-    if (!find.get(hash([host, { ...request, seed }]))) continue;
-    shot.generate!.seed = seed;
-    return true;
-  }
-  return false;
-}
-
 export function prepareShot(id: string, series: Series, story: Story, index: number, attempt: number, refs: Library, anchor?: string) {
   const p=series.episodes[story.number];
   const prev=attempt && p?.order?.[p.takes.length]===index ? p.attempts[attempt-1] : undefined;
@@ -74,10 +58,6 @@ export function prepareShot(id: string, series: Series, story: Story, index: num
     track && prev?.groupFrame && !track.composition ? {...track,composition:prev.groupFrame} : track,repair);
   if (series.revision) {
     shot.generate!.seed = parseInt(hash(["remake", id, story.number, index, attempt]).slice(0, 7), 16);
-  } else matchRequest(shot, story.number, index, attempt);
-  return shot;
-}
-
-export function cached(shot: Episode["shots"][number]) {
-  return !!db.prepare("select 1 from shots where key=?").get(hash([host, parameters(shot)]));
+  }
+  return resolveShot(shot, series.revision ? undefined : [story.number, index, attempt]);
 }

@@ -5,15 +5,16 @@ import { hash } from "./content.ts";
 import { produce, type Preflight, type Request, type Scene } from "./contract.ts";
 import { previousFrame } from "./edit.ts";
 import { publish, screening } from "./dailies.ts";
-import { host, parameters } from "./h3.ts";
-import { getJob, sourceTask, status } from "./jobs.ts";
+import { host } from "./h3.ts";
+import { getJob, sourceTask } from "./jobStore.ts";
+import { status } from "./jobs.ts";
 import { asset, mediaType, writeAtomic } from "./media.ts";
 import { soundLabel } from "./soundtrack.ts";
 import { lockPlan, playback, readPlan, type Series } from "./plans.ts";
-import { escape, fileLink, sceneText, url } from "./preview.ts";
+import { escape, fileLink, previewPrefix, sceneText, unchanged, url } from "./preview.ts";
 import { fork, selectStories } from "./revision.ts";
-import { cached, orderFor, prepareShot } from "./shoot.ts";
-import type { Shot } from "./spec.ts";
+import { orderFor, prepareShot } from "./shoot.ts";
+import { resolveShot, type ResolvedShot } from "./shotCache.ts";
 import { output } from "./storage.ts";
 import type { Library } from "./story.ts";
 
@@ -25,7 +26,7 @@ type Row = {
   requests?: { attempt: number; seed: number; prompt: string; cached: boolean; referenceLabels: string[] }[];
 };
 
-function describe(shot: Shot, refs: Library) {
+function describe({ shot, request }: ResolvedShot, refs: Library) {
   const g = shot.generate!;
   const ids = [...g.images, ...(g.dialogueAudio ? [g.dialogueAudio] : g.voices)];
   const names = new Map<string, string[]>();
@@ -44,7 +45,7 @@ function describe(shot: Shot, refs: Library) {
   label(g.dialogueAudio,"完整对白录音");
   const group=shot.prompt.match(/<Picture (\d+)> fixes the two-shot/);
   if(group)label(g.images[+group[1]-1],"同框构图");
-  return parameters(shot).conditions.map(({ type, uri }, i) => ({
+  return request.conditions.map(({ type, uri }, i) => ({
     type, file: uri, label: names.get(ids[i])?.join(" / ") ?? ids[i],
   }));
 }
@@ -70,10 +71,11 @@ export async function checklist(series: Series, input: Request) {
     throw Error("只能恢复所选范围内的当前任务");
   const { approved, pending } = castingSelection(items, scope);
   for (const item of approved) refs.set(item.who, item.candidate!);
-  function add(row: Omit<Row, "maxVideoRequests">, shots: Shot[], offset = 0, replacement = false) {
+  function add(row: Omit<Row, "maxVideoRequests">, shots: ResolvedShot[], offset = 0, replacement = false) {
+    const references = shots.map((s) => describe(s, refs));
     const requests = shots.map((s, i) => {
-      const p = parameters(s);
-      const reuse = !replacement && cached(s);
+      const p = s.request;
+      const reuse = !replacement && s.cached;
       if (!reuse) {
         const request = hash(p);
         allowed.add(request);
@@ -81,23 +83,23 @@ export async function checklist(series: Series, input: Request) {
           slots.set([row.episode, row.shot, offset + i].join("/"), { request, seconds: row.seconds, seed: p.seed });
       }
       return { attempt: offset + i + 1, seed: p.seed, prompt: p.prompt, cached: reuse,
-        referenceLabels: describe(s, refs).map((r) => r.label) };
+        referenceLabels: references[i].map((r) => r.label) };
     });
-    rows.push({ ...row, references: shots.length ? describe(shots[0], refs) : [], requests,
+    rows.push({ ...row, references: references[0] ?? [], requests,
       maxVideoRequests: requests.filter((r) => !r.cached).length });
   }
   if (replaceLost) {
     const shot = getJob(replaceLost.jobId).plan.shots[0];
     const episode = selected.find((s) => series.episodes[s.number]?.current === replaceLost.jobId)?.number;
     add({ reason: "已丢失任务，重新提交一次", visual: shot.id, jobId: replaceLost.jobId, episode,
-      seconds: shot.generate!.duration ?? asset(shot.generate!.dialogueAudio!,"audio").duration }, [shot], 0, true);
+      seconds: shot.generate!.duration ?? asset(shot.generate!.dialogueAudio!,"audio").duration }, [resolveShot(shot)], 0, true);
   }
   for (const item of pending) {
     const shoot = item.studio && !approvals && (!item.previewId || redo) && !item.current;
     const candidate = shoot && auditionShot(series, item.who, item.revision + Number(!!redo), redo?.look ?? item.look);
     add({ reason: candidate ? (redo ? "重拍定妆" : "独立定妆") : item.current ? "恢复试镜" : "导入或待确认",
       seconds: candidate || item.current ? 6 : 0, visual: item.who, jobId: item.current },
-      candidate ? [candidate.request] : []);
+      candidate ? [resolveShot(candidate.request)] : []);
   }
   const filming = !pending.length && !redo && scope.stage !== "casting";
   if (filming) for (const story of selected) {
@@ -124,7 +126,7 @@ export async function checklist(series: Series, input: Request) {
       const offset = attempts.length + Number(!!current);
       const previous = kept.get(i - 1);
       const anchor = scene.followPrevious && previous ? await previousFrame(previous,story.shots[i-1],scene) : undefined;
-      const shots: Shot[] = [];
+      const shots: ResolvedShot[] = [];
       if (attempts.every((a) => a.retake ?? a.cost > 0)) {
         for (let n = offset; n <= script.retakes; n++)
           shots.push(prepareShot(scope.planId, series, story, i, n, refs, anchor));
@@ -146,13 +148,13 @@ export async function checklist(series: Series, input: Request) {
   function prepare(episode: number, index: number, attempt: number, library: Library, anchor?: string) {
     const story = selected.find((s) => s.number === episode);
     if (!filming || !story?.shots[index] || attempt < 0 || attempt > script.retakes) throw Error("镜头超出本轮清单");
-    const shot = prepareShot(scope.planId, series, story, index, attempt, library, anchor);
+    const { shot, request, cached } = prepareShot(scope.planId, series, story, index, attempt, library, anchor);
     const slot = slots.get([episode, index + 1, attempt].join("/"));
     const g=shot.generate!;
     const seconds = g.dialogueAudio ? asset(g.dialogueAudio,"audio").duration : g.duration;
     const paid = slot && slot.seconds === seconds &&
-      (referencePolicy === "auto" ? slot.seed === shot.generate!.seed : slot.request === hash(parameters(shot)));
-    if (!paid && !cached(shot)) return;
+      (referencePolicy === "auto" ? slot.seed === request.seed : slot.request === hash(request));
+    if (!paid && !cached) return;
     return { shot, reuseOnly: !paid };
   }
   const confirmation = "ok" + hash(["shoot3", host, model, scope, series, rows, [...allowed]]).slice(0, 32);
@@ -194,6 +196,11 @@ function previewRows(series: Series, rows: Row[]): PreviewRow[] {
 
 function sheet(title: string, rows: PreviewRow[], report: Awaited<ReturnType<typeof checklist>>["report"]) {
   const file = join(output, "preflight-" + report.confirmation + ".html");
+  const media = rows.flatMap((r) => [
+    r.video, ...r.references?.map((v) => v.file) ?? [], ...r.localAudio?.map((v) => v.file) ?? [],
+  ]);
+  const prefix = previewPrefix(["sheet1", title, rows, report], media);
+  if (unchanged(file, prefix)) return file;
   // 侧栏的沙箱允许 data: 媒体，不允许 file:。限制内嵌总量，给长剧本和提示词留出空间。
   let remaining = 12 * 1024 * 1024;
   let external = false;
@@ -239,7 +246,7 @@ function sheet(title: string, rows: PreviewRow[], report: Awaited<ReturnType<typ
         <small>本次参考 · ${escape(r.referenceLabels.join("、") || "无")}</small>
         <pre>${escape(r.prompt)}</pre></details>`).join("")}</section>`;
   });
-  writeAtomic(file, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  writeAtomic(file, `${prefix}<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: file:; media-src data: file:; style-src 'unsafe-inline'; base-uri 'none'">
 <title>拍前清单 · ${escape(title)}</title><style>
 body{max-width:960px;margin:auto;padding:4vw;background:#111817;color:#faf4e9;font:16px/1.65 system-ui;overflow-wrap:anywhere}

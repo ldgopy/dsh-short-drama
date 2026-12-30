@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { hash } from "./content.ts";
 import type { Preflight, Scene, Script } from "./contract.ts";
-import { sourceTask } from "./jobs.ts";
+import { sourceTask } from "./jobStore.ts";
 import { playback, type Series } from "./plans.ts";
 import { unique, type Span } from "./spec.ts";
 import { db } from "./storage.ts";

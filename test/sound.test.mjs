@@ -12,7 +12,7 @@ process.env.DRAMA_VIDEO_URL = "http://127.0.0.1:16800/v1";
 process.env.DRAMA_VIDEO_MODEL = "local";
 delete process.env.DRAMA_VIDEO_TOKEN;
 delete process.env.DRAMA_TTS;
-const { ffmpeg, register, probe } = await import("../lib/media.js");
+const { ffmpeg, register, registerPcm, probe, cachedProbe } = await import("../lib/media.js");
 const { db, output } = await import("../lib/storage.js");
 const { render } = await import("../lib/render.js");
 const { localMix } = await import("../lib/edit.js");
@@ -49,6 +49,40 @@ function script(scene) {
     ],
   });
 }
+test("generated WAVs keep content IDs and real FFprobe durations, including sliced sample buffers", async () => {
+  const x = Int16Array.from({ length: 32010 }, (_, i) => (i * 1151) % 20000 - 10000).subarray(9);
+  const wave = registerPcm(x, 24000);
+  const info = await probe(wave.file);
+  assert.equal(info.duration, wave.duration);
+  assert.equal(info.audioDuration, wave.audioDuration);
+  assert.deepEqual(await pcm(wave.file, 24000), x);
+  assert.equal((await register(undefined, wave.file)).name, wave.name);
+  assert.throws(() => registerPcm(new Int16Array(), 24000), /PCM/);
+});
+
+test("concurrent probes share work, invalidate after replacement and recover from failed probes", async () => {
+  const path = await tone(333, 1);
+  const [a, b] = await Promise.all([cachedProbe(path), cachedProbe(path)]);
+  assert.equal(a, b);
+  assert.equal(a.duration, 1);
+  await tone(333, 2);
+  assert.equal((await cachedProbe(path)).duration, 2);
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(path, "bad");
+  await assert.rejects(cachedProbe(path));
+  await tone(333, 3);
+  assert.equal((await cachedProbe(path)).duration, 3);
+});
+
+test("voice fallback is reported independently of portrait scheduling", async (t) => {
+  process.env.DRAMA_TTS = "invalid-relative-adapter";
+  t.after(() => { delete process.env.DRAMA_TTS; });
+  const saved = await save(script({ portrait: true }));
+  assert.equal(readPlan(saved.planId).sound[1].shots[0].mode, "native");
+  assert(saved.notes.some((n) => n.includes("改用原生音画")));
+  await assert.rejects(save(script({ strictTiming: true })), /本地未找到匹配音色/);
+});
+
 test("recording is frozen, padded, previewed and covered by preflight without sending a second voice", async () => {
   const file = await tone(450, 1.6);
   const s = script({ dialogueAudio: file });
@@ -84,6 +118,7 @@ test("narration stays local, foley follows trim, long recording is rejected", as
   assert.equal(mixed.effects[1].sourceStart, 0.5);
   assert.equal(mixed.subtitles[0].start, 0);
   story.shots[0].dialogueAudio = await tone(560, 4.5);
+  story.music = { file: story.shots[0].dialogueAudio }; // Same import, stricter duration limit for dialogue.
   await assert.rejects(prepareSound(s, story, new Map()), /音频长度/);
 });
 test(

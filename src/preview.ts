@@ -1,3 +1,4 @@
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hash } from "./content.ts";
@@ -5,10 +6,33 @@ import { asset, writeAtomic } from "./media.ts";
 import { output } from "./storage.ts";
 import type { CastingItem } from "./plans.ts";
 import type { Scene } from "./contract.ts";
-import { getJob } from "./jobs.ts";
+import { getJob } from "./jobStore.ts";
 
 export const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 export const url = (file: string) => escape(pathToFileURL(file).href);
+
+// Media paths remain stable across a fresh download or re-export. Include
+// their versions before deciding to skip a potentially large inline preview.
+export function previewPrefix(content: unknown, files: (string | undefined)[]) {
+  const versions = [];
+  for (const file of new Set(files)) {
+    if (!file) continue;
+    const stat = statSync(file, { throwIfNoEntry: false });
+    versions.push([file, stat?.size, stat?.mtimeMs]);
+  }
+  return `<!doctype html><!--${hash([content, versions])}-->`;
+}
+
+export function unchanged(file: string, prefix: string) {
+  if (!existsSync(file)) return false;
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(prefix.length);
+    return readSync(fd, buf) === buf.length && buf.toString() === prefix;
+  } finally {
+    closeSync(fd);
+  }
+}
 // Harness 的聊天链接用绝对路径，file: 会被当成外部网址。HTML 内的本机媒体仍用 file:。
 export function fileLink(label: string, file: string) {
   const path = file.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A\//, "$1:/");

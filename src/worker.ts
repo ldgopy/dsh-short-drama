@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { data, db } from "./storage.ts";
 import { writeAtomic } from "./media.ts";
 import { closeSpeech, review } from "./review.ts";
-import { getJob, kick, mark, type Task } from "./jobs.ts";
+import { kick } from "./jobs.ts";
+import { getJob, jobRevision, mark, type Task } from "./jobStore.ts";
+import { dispatch } from "./dispatch.ts";
 import { download, poll, submit } from "./h3.ts";
 import { concurrency } from "./shoot.ts";
 import { render } from "./render.ts";
@@ -29,7 +31,7 @@ db.exec(
 const limit = concurrency();
 async function advance(task: Task) {
   if (task.state === "queued") {
-    db.prepare("update shots set state='submitting' where key=?").run(task.key);
+    if (!db.prepare("update shots set state='submitting' where key=? and state='queued'").run(task.key).changes) return;
     try {
       const id = await submit(JSON.parse(task.spec));
       stamp(task.key,"submitted");
@@ -94,28 +96,12 @@ let finished = false;
 let polled = false;
 // 下载独立串行执行，上一条传输时，下一条即可进入 H3 队列。
 async function downloads() {
+  const next = db.prepare("select * from shots where state='downloading' order by due,rowid limit 1");
   for (;;) {
-    const task = db.prepare("select * from shots where state='downloading' order by due,rowid limit 1").get() as
-      | Task
-      | undefined;
+    const task = next.get() as Task | undefined;
     if (!task && polled) return;
     if (task && task.due <= Date.now()) await advance(task);
     else await sleep(200);
-  }
-}
-async function queue() {
-  for (;;) {
-    const active = db.prepare("select * from shots where state='polling' order by due").all() as Task[];
-    const pending = db
-      .prepare("select * from shots where state='queued' order by rowid limit ?")
-      .all(Math.max(0, limit - active.length)) as Task[];
-    if (finished && !active.length && !pending.length) {
-      polled = true;
-      break;
-    }
-    const batch = [...active.filter((t) => t.due <= Date.now()), ...pending].slice(0, limit);
-    if (batch.length) await Promise.all(batch.map(advance));
-    else await sleep(active.length ? 500 : 200);
   }
 }
 async function finish(id: number, job: ReturnType<typeof getJob>, complete: boolean) {
@@ -145,10 +131,21 @@ async function finish(id: number, job: ReturnType<typeof getJob>, complete: bool
 }
 async function local() {
   const reviewed = new Map<number, number>();
+  const waiting = db.prepare("select id from jobs where state='waiting' order by id");
+  let revision: ReturnType<typeof jobRevision> | undefined;
+  let idle = false;
   let keepUntil = 0;
   for (;;) {
-    const rows = db.prepare("select id from jobs where state='waiting' order by id").all();
-    if (!rows.length && Date.now() >= keepUntil) break;
+    const next = jobRevision();
+    if (next === revision) {
+      if (idle && Date.now() >= keepUntil) break;
+      await sleep(200);
+      continue;
+    }
+    revision = next;
+    const rows = waiting.all();
+    idle = !rows.length;
+    if (idle && Date.now() >= keepUntil) break;
     let changed = false;
     for (const { id } of rows) {
       const job = getJob(Number(id));
@@ -178,7 +175,7 @@ async function local() {
 }
 // 等待本地导出时也继续轮询远端。
 await Promise.all([
-  queue(),
+  dispatch(limit, advance, () => finished).then(() => { polled = true; }),
   downloads(),
   local().then(() => {
     finished = true;

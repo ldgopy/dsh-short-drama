@@ -4,53 +4,16 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { asset } from "./media.ts";
-import { data, db, output, root, transaction } from "./storage.ts";
+import { data, db, root, transaction } from "./storage.ts";
 import { hash } from "./content.ts";
 import { host, parameters, poll, workerEnvironment } from "./h3.ts";
 import { clips, unique, type Episode, type SubmitOptions } from "./spec.ts";
 import { readReviews } from "./dialogue.ts";
 import { captions } from "./render.ts";
 import { layout, metadata } from "./timeline.ts";
-import { stamp,times } from "./times.ts";
+import { getJob, jobRevision, mark, sourceTask, type Task } from "./jobStore.ts";
+import { stamp, times } from "./times.ts";
 
-export type Task = {
-  remoteState: string | null;
-  checkedAt: number | null;
-  key: string;
-  spec: string;
-  file: string;
-  state: string;
-  remote: string | null;
-  progress: number;
-  error: string | null;
-  attempts: number;
-  due: number;
-};
-type Job = {
-  id: number;
-  plan: string;
-  keys: string;
-  state: string;
-  error: string | null;
-  detail: string | null;
-  created: string;
-};
-export function getJob(id: number) {
-  const row = db.prepare("select * from jobs where id=?").get(id) as Job | undefined;
-  if (!row) throw Error("任务不存在");
-  const plan: Episode = JSON.parse(row.plan);
-  for (const shot of plan.shots) {
-    shot.quality ??= "light";
-    shot.speakers ??= [];
-    shot.faceRefs ??= {};
-  }
-  const tasks = db
-    .prepare("select s.* from json_each(?) k join shots s on s.key=k.value order by k.key")
-    .all(row.keys) as Task[];
-  if (tasks.length !== plan.shots.length) throw Error("任务缺少镜头记录 " + id);
-  const dir = join(output, plan.name + "V" + id);
-  return { row, plan, tasks, dir };
-}
 export async function waitForStatus(
   id: number,
   detail: boolean,
@@ -58,6 +21,7 @@ export async function waitForStatus(
   waitFor: "progress" | "ready" | "review" | "done",
 ) {
   const until = Date.now() + seconds * 1000;
+  let revision = jobRevision();
   const initial = status(id, detail);
   let latest = initial;
   const changed = (value: typeof initial) => {
@@ -80,6 +44,9 @@ export async function waitForStatus(
   while (Date.now() < until && ["waiting", "processing"].includes(latest.state)) {
     const remote = latest.shots.some((s) => s.state === "polling");
     await sleep(Math.min(remote ? 1000 : 200, until - Date.now()));
+    const next = jobRevision();
+    if (next === revision && Date.now() < until && (waitFor === "progress" || waitFor === "done")) continue;
+    revision = next;
     latest = status(id, detail);
     if (changed(latest) !== previous) break;
   }
@@ -209,9 +176,6 @@ export async function enqueue(plan: Episode, options: SubmitOptions = {}) {
   kick();
   return { ...status(id), queued };
 }
-export function mark(id: number, state: string, error: string | null = null, detail: string | null = null) {
-  db.prepare("update jobs set state=?,error=?,detail=? where id=?").run(state, error, detail, id);
-}
 // 仅显式授权的单镜调用此入口。远端已恢复时交给普通续作，超时和鉴权错误均不能重发。
 export async function replaceLost(id: number, remoteId: string) {
   const { tasks, row, plan } = getJob(id);
@@ -261,18 +225,6 @@ export function resume(id: number, attach?: { shot: string; remoteId: string }) 
   });
   kick();
   return status(id);
-}
-export function findTask(job: number, shot: string) {
-  return db
-    .prepare(
-      "select s.* from jobs j join json_each(j.plan,'$.shots') c join shots s on s.key=json_extract(j.keys,'$['||c.key||']') where j.id=? and json_extract(c.value,'$.id')=?",
-    )
-    .get(job, shot) as Task | undefined;
-}
-export function sourceTask(job: number, shot: string) {
-  const task = findTask(job, shot);
-  if (task?.state !== "ready" || !existsSync(task.file)) throw Error("镜头不存在、缺失或尚未就绪 " + shot);
-  return task;
 }
 export function kick() {
   if (

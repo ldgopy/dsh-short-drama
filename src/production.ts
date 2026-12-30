@@ -6,7 +6,8 @@ import { lockPlan, playback, readPlan, writePlan, type Progress, type Series } f
 import { prepareCasting, selectedCasting } from "./casting.ts";
 import { prepareResources } from "./setup.ts";
 import { closeVisionModels } from "./visionModels.ts";
-import { enqueue, findTask, getJob, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
+import { findTask, getJob } from "./jobStore.ts";
+import { enqueue, kick, replaceLost, resume, status, waitForStatus } from "./jobs.ts";
 import { episode } from "./spec.ts";
 import type { Request, Story } from "./contract.ts";
 import { assemble, capture, evaluate, previousFrame, selectTake } from "./edit.ts";

@@ -5,7 +5,7 @@ import { asset, ffmpeg, cachedProbe, modelWorker, writeAtomic } from "./media.ts
 import { root } from "./storage.ts";
 import { modelDir, qwenPython, qwenEntry } from "./resources.ts";
 import type { Shot } from "./spec.ts";
-import { getJob } from "./jobs.ts";
+import { getJob } from "./jobStore.ts";
 import { cachedSpeech, leadIn, transcriptPath, normalize, type Segment, type WordTime } from "./dialogue.ts";
 
 const model = (name: string) => join(root, "models", name);
