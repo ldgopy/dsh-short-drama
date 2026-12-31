@@ -53,6 +53,7 @@ You decide the story, budget, and episodes in chat. The language model in Harnes
 | “Show the budget for episode 1.” | `dramaPreflight` lists the model, outgoing files and generation limits. | None |
 | “I approve this sheet. Produce episode 1 only.” | `dramaProduce` runs in the background and reuses existing footage where possible. | New shots and retakes as needed |
 | “Show me the finished video and the lines I should listen to.” | `dramaStatus` returns progress, output paths, and review notes. | None |
+| “The disk is nearly full. How much can I reclaim?” | `dramaCleanup` reports directory usage and reclaimable bytes, and deletes only after confirmation. | None |
 
 > [!IMPORTANT]
 > Bring a tool-capable language model and a **MiniMax H3-compatible video service**. The plugin includes neither a video model nor service credentials or credits. Local speech recognition, pronunciation checks, and OCR are designed for **Chinese dialogue and captions**. The examples below keep the spoken lines in Mandarin.
@@ -69,7 +70,7 @@ After you approve the budget and reference reuse, the assistant passes `produceA
 
 Without `confirmation` the tool only previews. Approval covers specific episodes, shots, attempts and model settings. An unbudgeted cache miss pauses production. Changes and interrupted runs require fresh preflight. Auditions, imports and paid replacement of lost jobs still need separate approval.
 
-**Review while shooting.** Open an episode from `reviewLinks` at startup or get its `reviewLink` from `dramaStatus`. Each downloaded shot appears before quality checks finish. Reopen the sidebar to refresh, or open the page in a browser for automatic updates while playback is idle. The page embeds up to 21 MiB of video. For larger clips use a system browser or the individual `shotReviews[].videoLink` links.
+**Review while shooting.** Open an episode from `reviewLinks` at startup or get its `reviewLink` from `dramaStatus`. Quality checks flag priority shots and reasons, and safely repairable issues are fixed automatically. While production runs the page only updates status and embeds no video, so open it in a system browser to watch source clips. After export it is regenerated as the full embeddable version with up to 21 MiB of video. For larger clips use a system browser or the individual `shotReviews[].videoLink` links.
 
 **Review the cut.** Open `cutLink` for the full-size V1 cut with titles, captions and mixed audio. Check `priorityShots` against the original clips and listen before deciding which shots to reshoot. In a browser, click a shot time to seek in the cut. `plannedEdits` are pending and `appliedEdits` are in the exported version.
 
@@ -159,7 +160,7 @@ After reviewing the sheet and reference policy, confirm the whole batch.
 
 ## Control costs
 
-Up to two independent first takes can run at once. Shots that need earlier references wait for them. Playback order stays the same. Set `H3_CONCURRENCY` from 1 to 4 before starting Harness, using 1 for services that accept only one job. Speed depends on provider capacity. Submitted jobs can complete after cancellation and are reused on resume.
+Up to two independent first takes can run at once. Shots that need earlier references wait for them. Playback order stays the same. Set `H3_CONCURRENCY` from 1 to 4 before starting Harness, using 1 for services that accept only one job. Speed depends on provider capacity. Submitted jobs can complete after cancellation and are reused on resume. With `referencePolicy=review` concurrency is fixed at 1 and `H3_CONCURRENCY` is ignored, because every new reference pauses for another preflight.
 
 New plans allow up to one automatic retake per shot. The first approved budget covers this allowance. The plugin requests another take only if local repairs cannot resolve a quality issue. Existing plans retain their saved limits. Local trims require no video requests. **Check `maxVideoRequests` before starting production.**
 
@@ -298,6 +299,12 @@ If the status reads “已导出，待复核” (exported, review needed), start
 The default data folder is `.dshShortDrama` under your home directory. Finished episodes go in `output/`. The job database, source footage, and references live in `data/`. To use a different drive, set `DRAMA_HOME` to an absolute path before launching Harness.
 
 The language model processes the chat and script. The selected video service receives prompts, reference images, and voice samples. Speech recognition, visual checks, and editing run locally. Use footage and voices you have permission to process. Review scripts, file paths, and personal information in logs and reports before sharing them.
+
+### Reclaiming disk space
+
+Repeated revisions keep creating new preflight sheets, review pages, and export job directories. `dramaCleanup` **only reports** file counts, usage, and reclaimable bytes by default and deletes nothing. Review `files`, `bytes`, and `reclaimable` per group, then pass the report's `confirmation` back unchanged to delete. Any change to the list invalidates an older confirmation code.
+
+Footage, assets, and job directories registered in the job database, asset library, or picture cache are always preserved. Preview pages and speech/frame caches are reclaimed by `olderThanDays` (7 by default) and recomputed on demand. A background log above 8 MiB is truncated to its tail. The tool refuses to run while jobs are producing or downloading. `data/worker.log` also rotates to `worker.log.1` above 8 MiB.
 
 ## FAQ
 

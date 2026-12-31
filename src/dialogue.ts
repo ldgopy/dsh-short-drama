@@ -2,11 +2,31 @@ import { join } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { pinyin } from "pinyin-pro";
 import { hash } from "./content.ts";
-import { data, root } from "./storage.ts";
-import { run, type Media } from "./media.ts";
+import { data } from "./storage.ts";
+import { modelWorker, type Media } from "./media.ts";
 import type { analyzeFrames } from "./vision.ts";
 import { audioWindows, type layout } from "./timeline.ts";
 import type { Episode, Shot, Span } from "./spec.ts";
+
+// 整镜识别和成片复听共用一个常驻进程，复用已加载的 SenseVoice。每次 spawn 都要重读 237 MB 模型。
+// 语音与画面仍在不同进程，避免 Windows 混用两套 ONNX DLL。
+let speech: ReturnType<typeof modelWorker> | undefined;
+export function closeSpeech() {
+  speech?.close();
+  speech = undefined;
+}
+export async function speechRequest<T>(input: unknown) {
+  speech ??= modelWorker(process.execPath, [join(import.meta.dirname, "speech.js")], 1800000);
+  try {
+    return await speech.request<T>(input);
+  } catch (error) {
+    closeSpeech();
+    throw error;
+  }
+}
+async function hear(file: string, ranges: number[][]) {
+  return speechRequest<string[]>({ cuts: { file, ranges } });
+}
 
 export type WordTime = { text: string; start: number; end?: number };
 export type Segment = {
@@ -452,8 +472,7 @@ export async function checkNarration(file:string,timing:ReturnType<typeof layout
   for(let pos=0;pos<lines.length;pos+=50){
     const group=lines.slice(pos,pos+50);
     const ranges=group.map(l=>[l.at,l.duration]);
-    const raw=await run(process.execPath,[join(import.meta.dirname,"speech.js"),"cuts",file,JSON.stringify(ranges)],root,300000);
-    const heard:string[]=JSON.parse(raw.toString());
+    const heard=await hear(file,ranges);
     for(const [i,line] of group.entries()){
       const a=normalize(line.text),b=normalize(heard[i]??"");
       if(a && (!b || (!sameReading(a,b) && !closeReading(a,b))))
@@ -466,14 +485,7 @@ export async function checkNarration(file:string,timing:ReturnType<typeof layout
 export async function recheckSpeech(file: string, plan: Episode, check: ReturnType<typeof reviewCuts>) {
   const selected = check.issues.filter((s) => s.at !== null && s.duration >= 0.15 && s.duration <= 15).slice(0, 12);
   if (!selected.length) return check;
-  const ranges = selected.map((s) => [s.at, s.duration]);
-  const raw = await run(
-    process.execPath,
-    [join(import.meta.dirname, "speech.js"), "cuts", file, JSON.stringify(ranges)],
-    root,
-    300000,
-  );
-  const lines: string[] = JSON.parse(raw.toString());
+  const lines = await hear(file, selected.map((s) => [s.at!, s.duration]));
   const rechecked = selected.map((s, i) => {
     const shot = plan.shots.find((v) => v.id === s.shot)!;
     const words = normalize(lines[i]);

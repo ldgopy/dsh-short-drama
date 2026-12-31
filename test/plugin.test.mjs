@@ -47,7 +47,7 @@ test("bundle patch resolves the compiled plugin and serializable input schemas",
   const patch = parse(readFileSync(new URL("../" + manifest.dsh.bundle.patch, import.meta.url), "utf8"));
   assert.deepEqual(patch, [{ insert: [{ id: plugin.name, name: manifest.name }] }]);
   const { tools } = harness();
-  assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaPreflight", "dramaProduce", "dramaRehearse", "dramaSetup", "dramaStatus"]);
+  assert.deepEqual([...tools.keys()].sort(), ["dramaCleanup", "dramaPlan", "dramaPreflight", "dramaProduce", "dramaRehearse", "dramaSetup", "dramaStatus"]);
   for (const tool of tools.values()) {
     assert.deepEqual(tool.parameters, JSON.parse(JSON.stringify(tool.parameters)));
     assert.equal(tool.parameters.type, "object");

@@ -161,15 +161,15 @@ async function recognize(file: string, shot: Shot) {
   return result;
 }
 
-if (process.argv[2] === "cuts") {
-  const ranges: [number, number][] = JSON.parse(process.argv[4]);
+// 按给定时间段复听成片混音。与整镜识别共用同一个常驻进程和已加载的模型。
+async function hear(file: string, ranges: number[][]) {
   const result = [];
   for (const [at, duration] of ranges) {
     const pcm = await ffmpeg([
       "-ss",
       String(at),
       "-i",
-      process.argv[3],
+      file,
       "-t",
       String(duration),
       "-vn",
@@ -183,17 +183,22 @@ if (process.argv[2] === "cuts") {
     ]);
     result.push(pcm.length ? (await decode(new Float32Array(pcm.buffer, pcm.byteOffset, pcm.length / 4))).text : "");
   }
-  console.log(JSON.stringify(result));
-} else {
-  try {
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { id, indexes }: { id: number; indexes: number[] } = JSON.parse(line);
-      const { tasks, plan } = getJob(id);
-      const result = [];
-      for (const i of indexes) result.push(await recognize(tasks[i].file, plan.shots[i]));
-      console.log(JSON.stringify(result));
+  return result;
+}
+
+try {
+  for await (const line of createInterface({ input: process.stdin })) {
+    const request: { id?: number; indexes?: number[]; cuts?: { file: string; ranges: number[][] } } = JSON.parse(line);
+    if (request.cuts) {
+      console.log(JSON.stringify(await hear(request.cuts.file, request.cuts.ranges)));
+      continue;
     }
-  } finally {
-    qwen?.close();
+    const { id, indexes } = request as { id: number; indexes: number[] };
+    const { tasks, plan } = getJob(id);
+    const result = [];
+    for (const i of indexes) result.push(await recognize(tasks[i].file, plan.shots[i]));
+    console.log(JSON.stringify(result));
   }
+} finally {
+  qwen?.close();
 }

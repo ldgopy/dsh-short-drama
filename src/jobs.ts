@@ -1,4 +1,4 @@
-import { existsSync, openSync, closeSync, readFileSync } from "node:fs";
+import { existsSync, openSync, closeSync, readFileSync, renameSync, statSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
@@ -25,6 +25,8 @@ export async function waitForStatus(
   const initial = status(id, detail);
   let latest = initial;
   const changed = (value: typeof initial) => {
+    // "done" 由循环条件判断任务是否离开等待和处理态，这里不需要提前返回。
+    // 恒返回空串是有意的：调用方断言最终状态，中途的 waiting→processing 跃迁不能触发返回。
     if (waitFor === "done") return "";
     if (waitFor === "ready") return value.ready;
     if (waitFor === "review") return value.reviewed;
@@ -244,17 +246,22 @@ export function kick() {
   } finally {
     lock.close();
   }
-  const log = openSync(join(data, "worker.log"), "a");
+  const log = join(data, "worker.log");
+  // 日志只追加。超过 8 MiB 时轮转到 worker.log.1，避免长期制作把磁盘写满。
+  if ((statSync(log, { throwIfNoEntry: false })?.size ?? 0) > 8 * 1024 * 1024) {
+    try { renameSync(log, log + ".1"); } catch { console.error("后台日志轮转失败，继续追加写入"); }
+  }
+  const handle = openSync(log, "a");
   try {
     const child = spawn(process.execPath, [join(import.meta.dirname, "worker.js")], {
       cwd: root,
       env: workerEnvironment(),
       windowsHide: true,
       detached: true,
-      stdio: ["ignore", log, log],
+      stdio: ["ignore", handle, handle],
     });
     child.unref();
   } finally {
-    closeSync(log);
+    closeSync(handle);
   }
 }

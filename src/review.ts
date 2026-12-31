@@ -1,17 +1,10 @@
 import { join } from "node:path";
 import { statSync } from "node:fs";
 import { getJob, mark } from "./jobStore.ts";
-import { modelWorker, writeAtomic } from "./media.ts";
+import { writeAtomic } from "./media.ts";
 import { scanSource } from "./inspect.ts";
-import { cachedSpeech, cachedVision, framePath, readReviews, compare, type Segment } from "./dialogue.ts";
+import { cachedSpeech, cachedVision, framePath, readReviews, compare, speechRequest, type Segment } from "./dialogue.ts";
 import type { Shot } from "./spec.ts";
-
-// 语音与画面仍在不同进程，避免 Windows 混用两套 ONNX DLL。
-let speech: ReturnType<typeof modelWorker> | undefined;
-export function closeSpeech() {
-  speech?.close();
-  speech = undefined;
-}
 
 async function reviewFrames(file: string, shot: Shot) {
   const saved = cachedVision(file, shot, true);
@@ -25,14 +18,8 @@ async function reviewFrames(file: string, shot: Shot) {
 async function reviewSpeech(id: number, index: number, file: string, shot: Shot) {
   const saved = cachedSpeech(file, shot, true);
   if (saved) return saved;
-  speech ??= modelWorker(process.execPath, [join(import.meta.dirname, "speech.js")], 1800000);
-  try {
-    const [lines] = await speech.request<Segment[][]>({ id, indexes: [index] });
-    return lines;
-  } catch (error) {
-    closeSpeech();
-    throw error;
-  }
+  const [lines] = await speechRequest<Segment[][]>({ id, indexes: [index] });
+  return lines;
 }
 
 export async function review(id: number, { tasks, plan, dir }: ReturnType<typeof getJob>) {

@@ -117,7 +117,14 @@ export const setup = z.strictObject({
   lips: z.boolean().optional().describe("安装可选的独立 Python 逐帧口型检测环境"),
   quality: z.enum(["light", "high"]).default("light").describe("默认 light。仅限用户明确要求安装高质量资源和 Python 依赖时使用 high"),
 });
-export const actions = { dramaPlan: plan, dramaRehearse: rehearse, dramaPreflight: preflight, dramaProduce: produce, dramaStatus: status, dramaSetup: setup };
+export const cleanup = z.strictObject({
+  planId: planId.describe("用于定位本次清理所属的视频服务任务目录"),
+  olderThanDays: z.int().min(1).max(3650).default(7)
+    .describe("只回收超过该天数未改动的预览页和语音抽帧缓存。默认 7 天。未被引用的原片、素材和任务目录不受此限制"),
+  confirmation: z.string().regex(/^ok[a-f0-9]{32}$/).optional()
+    .describe("仅在用户看过报告并明确同意删除后，原样传回报告里的 confirmation。省略时只统计不删除"),
+});
+export const actions = { dramaPlan: plan, dramaRehearse: rehearse, dramaPreflight: preflight, dramaProduce: produce, dramaStatus: status, dramaSetup: setup, dramaCleanup: cleanup };
 export type Preflight = z.infer<typeof preflight>;
 export type Rehearsal = z.infer<typeof rehearse>;
 export type Script = z.infer<typeof plan>;
@@ -132,4 +139,5 @@ export const descriptions: Record<Action, string> = {
   dramaPlan: "在聊天中按用户要求确定剧情后，你负责把定稿转换为连贯的竖屏分镜并保存，不请求视频。默认使用轻量模式，无需询问用户。仅当用户明确要求本次使用高质量模式时才选 high，续拍也不沿用上次的模式。自动使用 Harness 中的本地 H3，若返回多个候选，请用户选定后再用 videoProvider 和 videoModel 重试。不要让用户写 JSON。可一次规划多集。每镜4至15秒，场景和服饰连贯，台词短。保持节奏和对白完整，同机位连续动作尽量一镜拍完，避免为参考图或音色单独付费生成。按播放顺序填分镜，用 portrait 标出适合先拍的独立单人正面近景。默认 auto 无额外定妆费。默认 retakes=1，质检未通过且无法安全剪修时在清单内自动补拍。诗词朗诵保持原文和顺序，一镜一句、一位画外讲述者，按自然语速分配时长，风格只写画面。声音默认自动选择。画外音角色不列入 people。普通对白用短句，双人同框固定左右站位和视线，在 visual 写明听者反应，尽量安排一人一句，三人以上优先拆成正反打。强情绪写在 lines.emotion，停顿用 pause。用户有完整对白录音时用 dialogueAudio，需要卡点才设 strictTiming。用户提供的同框图用 composition。配乐、环境底声和动作音效分别用 music、ambience 和 effects，仅使用用户指定的本机文件。避免无意的长空镜、把同一背景图用于所有镜头、在一镜写多个切换动作。用户要修改已导出的镜头时改用 dramaPreflight 的 revision。独立试镜需明确要求 studio，单列预算。已有演员用 actorId，导入只使用用户给定的文件。改稿保留未改镜头的原文和顺序，以便复用。拍摄前用 dramaPreflight 一次预检用户选定的范围，给出预览、参考复用说明和上限并等待用户确认。",
   dramaProduce: "按已同意的清单传入 produceArgs，缺确认码仅预检。首次确认后连续拍完选中分镜，插件会自动质检、剪修、按已确认上限补拍并择优合成粗剪。启动后立即原样展示本次预检 reviews[].reviewLink 供逐镜查看，勿按镜轮询、重复询问或自行重拍。收到后台完成通知后查本次 planId 的 dramaStatus，展示粗剪、逐镜链接和重点镜头。仅在明确待确认时说明原因并等待用户。仅定妆或只确认时用 stage=casting。失败或中断后重新预检再恢复。勿直接修改制作库。",
   dramaStatus: "空参数自检，不读密钥或请求视频。library=true 查演员。传 planId 查进度或版本。制作中展示 reviewLink 和新就绪镜头的 videoLink，不重复提交。导出后先原样给出每集 cutLink 和 reviewLink，勿加 file://，列出 priorityShots 对应的镜号、粗剪秒数 at 和原因，简述 appliedEdits 和补拍选片记录 attempts。若有 unresolvedShots，明确是仍有问题的粗剪，列出对应原因，不可称质检通过。需要解释质量或耗时时，结合 sound、performance、timing 和 recordingLink。录音与原声偏移不等于声画失步，口型与表情为检测线索。识别结果仅供复听，不断言错读。若页面打不开按镜展示 shotReviews 的 videoLink。接受自然语言改镜，基于当前 planId 和 shotReviews 的原稿用 dramaPreflight.revision 局部修改，合成后展示新版和 previousCutLink。定妆待确认展示 casting.galleryLink 和 items，预算外或选择逐次审核才暂停重新预检。pendingJobs 为并行任务，videoRequests 为新增与复用数，以服务计费为准。未完成勿宣称完成。",
+  dramaCleanup: "回收磁盘空间。默认只统计各目录占用和可回收量，不删除任何文件。按组列出 files、bytes 和 reclaimable，原样展示给用户。只有用户明确同意删除后，才把报告里的 confirmation 原样传回。制作库、素材库和成片缓存登记过的文件一律保留，不会被回收。任务在途时拒绝执行。不要代替用户决定 olderThanDays。",
 };

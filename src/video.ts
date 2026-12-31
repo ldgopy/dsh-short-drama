@@ -118,7 +118,7 @@ export async function resolveVideo(ctx: VideoContext, action: Action, input: Scr
   const planning = "backend" in input;
   const id = planning ? input.continueFrom : input.planId;
   const prior = id ? await findPlan(ctx, id) : undefined;
-  if ((action === "dramaStatus" || action === "dramaRehearse") && prior) return { instance: prior.instance };
+  if ((action === "dramaStatus" || action === "dramaRehearse" || action === "dramaCleanup") && prior) return { instance: prior.instance };
   const backend = planning ? input.backend : input.planId.startsWith("c") ? "cloud" : "local";
   const choices = videoModels(ctx, backend).filter(({ instance, provider, model }) =>
     (!prior || (instance === prior.instance && (prior.provider == null || prior.provider === provider))) &&

@@ -43,9 +43,14 @@
     "pack:release": "npm run build && node test/release.mjs",
     "typecheck": "tsc --noEmit",
     "benchmark": "npm run build && node scripts/benchmark.mjs",
+    "lint": "eslint src test scripts",
     "test": "npm run build && node --test test/*.test.mjs",
     "pretest:desktop": "npm run build",
-    "test:desktop": "node test/desktop.mjs"
+    "test:desktop": "node test/desktop.mjs",
+    "test:casting-render": "npm run build && node test/casting-render.mjs",
+    "test:narration-render": "npm run build && node test/narration-render.mjs",
+    "test:dialogue-lab": "npm run build && node test/dialogue-lab.mjs",
+    "test:installed": "node test/installed.mjs"
   },
   "dependencies": {
     "onnxruntime-common": "1.25.1",
@@ -61,9 +66,12 @@
     "@cherrystudio/ffmpeg-win32-x64": "8.1.3-2"
   },
   "devDependencies": {
+    "@eslint/js": "9.39.5",
     "@types/node": "24.19.5",
+    "eslint": "9.39.5",
     "onnxruntime-node": "1.25.1",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.79.0"
   },
   "overrides": {
     "onnxruntime-node": {

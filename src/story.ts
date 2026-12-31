@@ -34,6 +34,9 @@ export function splitTurns(script: Script) {
         turns.at(-1)!.push(line);
       }
       notes.push("第"+story.number+"集原第"+(i+1)+"镜按发言顺序拆为"+turns.length+"个正反打镜头，时长和预算已重算");
+      // 拆分后要追加正反打说明，画面描述必须截断。超长原文不能无声丢弃。
+      if (s.visual.length > 610)
+        notes.push("第"+story.number+"集原第"+(i+1)+"镜画面描述超过 610 字，拆分时已截断末尾 "+(s.visual.length-610)+" 字，请复核或精简原文");
       return turns.map(lines=>{
         const who=lines[0].who;
         return { ...s, lines, people:[who], outfits:s.outfits?.filter(o=>o.who===who),

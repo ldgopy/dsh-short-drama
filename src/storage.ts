@@ -21,6 +21,7 @@ db.exec(`
   create table if not exists scans(file text primary key, size integer, mtime real, result text);
   create table if not exists pictures (key text primary key,file text,size integer,mtime real);
   create table if not exists dramaPlans (id text primary key, state text not null);
+  create table if not exists productionTimes (id text, event text, stamp integer, primary key(id,event));
   create index if not exists jobsByState on jobs(state);
   create index if not exists shotsByStateDue on shots(state,due);
   create index if not exists shotsByPromptLength on shots(${promptLength});

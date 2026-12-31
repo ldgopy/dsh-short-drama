@@ -24,7 +24,10 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
+      - run: npm run lint
       - run: npm test
+      - name: Guard preflight and alignment timings against regressions
+        run: npm run benchmark
       - name: Install the release archive with Desktop's pnpm version
         shell: bash
         run: |

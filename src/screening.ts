@@ -73,7 +73,8 @@ export function writeScreening(view: Screening, story: Story) {
   const prefix = previewPrefix([view, story, cut, css, script], [cut, ...shots.flatMap((s) => [s.video, s.recording])]);
   if (unchanged(reviewPage, prefix)) return;
   // 限制 base64 后的页面大小。大文件仍有独立的 Harness 链接及系统浏览器原片入口。
-  let available = 21 * MiB, external = false;
+  // 制作中的页面每镜要重写数次，只留状态和外链；导出完成后才内联媒体生成完整版。
+  let available = active ? 0 : 21 * MiB, external = false;
   function player(file: string, label: string, main = false) {
     const size = statSync(file).size;
     let src = url(file);
@@ -149,7 +150,8 @@ export function writeScreening(view: Screening, story: Story) {
 <p class="dim">${video && priority.length ? "本版仍有未解决的质检问题，请先核对标记镜头的原声和画面。" : "质检结果随选片更新。"}
 ${view.retakes ? `本计划每镜最多自动补拍 ${view.retakes} 次。` : "不会自动付费重拍。"}</p>
 ${top ? `<div class="list">${top}</div>` : ""}<div class="hint">${hint}</div>
-${external ? "<p>部分视频较大，请用系统浏览器打开此页，或从对话中的视频链接播放。</p>" : ""}
+${external ? `<p>${active ? "制作中的页面只更新状态，不内嵌视频。请用系统浏览器打开此页查看原片，导出完成后会生成可内嵌的完整版。" :
+  "部分视频较大，请用系统浏览器打开此页，或从对话中的视频链接播放。"}</p>` : ""}
 </aside></section><div class="line"><h2>逐镜原片</h2><small>按播放顺序 · 剪修效果请看上方粗剪</small></div>
 <section class="grid">${cards.join("")}</section>
 <footer>计划 <code>${escape(id)}</code>　·　第 ${episode} 集　·　V${version}</footer></main><script>${script}</script></html>`);

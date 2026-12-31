@@ -101,6 +101,11 @@ export function apply(ctx: Context) {
           }
           return invoke(action, input, await resolveVideo(ctx, action, input), exec.signal);
         }
+        if (action === "dramaCleanup") {
+          // 清理只读本机任务目录，同步返回报告，不占用后台任务。
+          const input = actions.dramaCleanup.parse(args);
+          return invoke(action, input, await resolveVideo(ctx, action, input), exec.signal);
+        }
         if (!exec.agent) throw Error("需要在 DeepSeek Harness 对话中启动后台任务");
         const input = actions[action].parse(args);
         const video = "planId" in input ? await resolveVideo(ctx, action, input) : undefined;

@@ -184,8 +184,10 @@ export function mediaType(file: string) {
   return types[extname(file).toLowerCase()];
 }
 export type Asset = Media & { name: string; file: string; mime: string };
+// 素材查询在渲染和预览的热路径上反复调用。语句只编译一次，缺失文件仍每次核实。
+const readAsset = db.prepare("select info from assets where name=?");
 export function asset(name: string, type: string): Asset {
-  const row = db.prepare("select info from assets where name=?").get(name);
+  const row = readAsset.get(name);
   if (!row) throw Error("找不到素材 " + name);
   const value: Asset = JSON.parse(String(row.info));
   if (!value.mime.startsWith(type + "/") || !existsSync(value.file)) throw Error("素材缺失或类型不符 " + name);

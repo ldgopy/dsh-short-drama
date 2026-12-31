@@ -1,4 +1,4 @@
-import { plan, produce, setup, status, rehearse, preflight } from "./contract.ts";
+import { plan, produce, setup, status, rehearse, preflight, cleanup } from "./contract.ts";
 import { requireMedia, requireNative } from "./runtime.ts";
 import type { Video } from "./video.ts";
 
@@ -34,6 +34,10 @@ async function run() {
   process.env.DRAMA_VIDEO_URL = video.host ?? "";
   process.env.DRAMA_VIDEO_MODEL = video.model ?? "";
   if (action === "dramaPlan") return (await import("./plans.ts")).save(plan.parse(input));
+  if (action === "dramaCleanup") {
+    const { olderThanDays, confirmation } = cleanup.parse(input);
+    return (await import("./cleanup.ts")).cleanup(olderThanDays, confirmation);
+  }
   if (action === "dramaRehearse") return (await import("./rehearsal.ts")).rehearsal(rehearse.parse(input));
   if (action === "dramaPreflight") return (await import("./preflight.ts")).preview(preflight.parse(input));
   if (planId) return (await import("./status.ts")).summary(planId);
