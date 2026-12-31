@@ -13,7 +13,8 @@ jobs:
         # Pin an Apple Silicon image. macos-latest repeatedly timed out waiting for a host.
         os: [windows-latest, ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # 三个平台各要跑一遍 tsc、基准和打包安装，macOS 冷启动最慢，留出余量。
+    timeout-minutes: 25
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:

@@ -15,7 +15,7 @@ assert(!existsSync(join(project, "node_modules", "onnxruntime-node")));
 const { apply } = await import(pathToFileURL(join(plugin, metadata.main)));
 const tools = new Map();
 apply({ tools: { register(definition) { tools.set(definition.name, definition); } } });
-assert.deepEqual([...tools.keys()].sort(), ["dramaPlan", "dramaPreflight", "dramaProduce", "dramaRehearse", "dramaSetup", "dramaStatus"]);
+assert.deepEqual([...tools.keys()].sort(), ["dramaCleanup", "dramaPlan", "dramaPreflight", "dramaProduce", "dramaRehearse", "dramaSetup", "dramaStatus"]);
 const result = JSON.parse(execFileSync(process.execPath, [join(plugin, "lib", "runner.js"), "dramaStatus"], {
   cwd: project, input: '{"input":{}}', encoding: "utf8",
   env: { ...process.env, DRAMA_HOME: join(project, "data") },
@@ -40,4 +40,9 @@ assert.equal(pre.maxVideoRequests, 1);
 assert.equal(pre.submitted, false);
 assert.match(readFileSync(pre.sheet, "utf8"), /月光/);
 assert.deepEqual(invoke("dramaProduce", { planId }, video), pre);
+// 回收动作默认只统计，不带确认码不得删除任何文件。
+const sweep = invoke("dramaCleanup", { planId, olderThanDays: 7 }, video);
+assert.equal(sweep.deleted, false);
+assert.equal(sweep.submitted, false);
+assert.match(sweep.confirmation, /^ok[0-9a-f]{32}$/);
 console.log("PASS", manifest.name, manifest.version, process.platform, process.arch);
